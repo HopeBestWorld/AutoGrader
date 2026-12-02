@@ -44,7 +44,7 @@ def main():
             profile = {'title': 'New assignment', 'requirements': [{'id': 'part-1', 'title': 'Part 1', 'description': 'Replace with the actual requirement.', 'keywords': [], 'criteria': []}]}
         base_digest = profile_digest(profile)
         with st.expander('Review or edit the requirement checklist', expanded=bool(assignment) or preset.startswith('Another')):
-            st.write('PDF sections become draft requirements. Check the extracted text, split compound parts if useful, and add search keywords or criteria. Document text is treated as content, never as commands.')
+            st.write('PDF and text uploads draft keywords, criteria, and evidence types for each requirement. Review these suggestions and edit the checklist as needed.')
             edited = st.text_area('Checklist JSON', json.dumps(profile, indent=2), height=300, key=f'profile-{base_digest}')
         profile = validate_profile(json.loads(edited))
     except Exception as exc:

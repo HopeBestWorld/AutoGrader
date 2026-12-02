@@ -64,7 +64,15 @@ class GraderTests(unittest.TestCase):
         profile = profile_from_text('Assignment 99\nPart 1: Setup\nCreate a script.\nPart 2: Explain\nDiscuss your choices.')
         self.assertEqual(len(profile['requirements']), 2)
         self.assertIn('Discuss', profile['requirements'][1]['description'])
-        self.assertEqual(len(profile_from_text('- Load data\n- Reflect')['requirements']), 2)
+        setup, explanation = profile['requirements']
+        self.assertIn('script', setup['keywords'])
+        self.assertEqual(setup['criteria'], ['Create a script.'])
+        self.assertEqual(setup['evidence_types'], ['code'])
+        self.assertEqual(explanation['evidence_types'], ['prose'])
+        checklist = profile_from_text('- Load data\n- Reflect\n- Calculate totals and explain the result')
+        self.assertEqual([r['evidence_types'] for r in checklist['requirements']],
+                         [['code'], ['prose'], ['code', 'prose']])
+        self.assertTrue(all(r['keywords'] and r['criteria'] for r in checklist['requirements']))
 
     def test_profile_validation(self):
         with self.assertRaises(ValueError): validate_profile({'title': 'a', 'requirements': []})

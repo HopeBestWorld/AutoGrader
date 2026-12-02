@@ -111,6 +111,37 @@ def pdf_text(data):
     return text
 
 
+def infer_requirement_fields(title, description):
+    """Draft evidence search hints from the instruction wording."""
+    heading = re.sub(r'^\s*(?:(?:part|section|task|question)\s+)?\d+[a-z]?\s*[:.)-]?\s*', '', title, flags=re.I)
+    topic = heading or title
+    paragraphs = re.split(r'\n\s*\n|\n(?=\s*(?:[-*•]|\d+[.)])\s)', description)
+    criteria = [
+        sentence.strip()
+        for paragraph in paragraphs
+        for sentence in re.split(r'(?<=[.!?])\s+(?=[A-Z("“])',
+                                 ' '.join(paragraph.strip().lstrip('-*• ').split()))
+        if sentence.strip()
+    ] or [topic]
+    instruction = f'{topic} {description}'
+    keywords = list(dict.fromkeys(
+        word for word in re.findall(r'[^\W\d_][\w-]{2,}', instruction.casefold())
+        if word not in STOPWORDS and word not in {'will', 'are', 'can', 'may', 'have', 'any', 'each', 'these', 'might', 'what', 'was', 'were'}
+    ))[:60]
+    evidence_types = []
+    if re.search(r'\b(?:setup|implement\w*|analy[sz]\w*|comput\w*|calculat\w*|plot\w*|load\w*|install\w*|(?:create|write|submit) (?:an? |the )?(?:marimo |python )?(?:notebook|script|function|program)|write code)\b',
+                 instruction, re.I):
+        evidence_types.append('code')
+    if re.search(r'\b(?:explain\w*|discuss\w*|reflect\w*|predic\w*|hypothes\w*|describ\w*|summari[sz]\w*|interpret\w*|justif\w*|compar\w*|conclusions?|examples?|find a collection|translation)\b',
+                 instruction, re.I):
+        evidence_types.append('prose')
+    return {
+        'keywords': keywords or [topic.casefold()],
+        'criteria': criteria,
+        'evidence_types': evidence_types or ['prose'],
+    }
+
+
 def profile_from_text(text, title='Uploaded assignment'):
     """Extract explicitly numbered sections; never interpret document text as commands."""
     text = text.replace('\r\n', '\n')
@@ -120,14 +151,15 @@ def profile_from_text(text, title='Uploaded assignment'):
     requirements = []
     for i, part in enumerate(parts):
         body = text[part.end():parts[i + 1].start() if i + 1 < len(parts) else len(text)].strip()
-        requirements.append({'id': f'part-{i + 1}', 'title': part.group(1).strip(), 'description': body,
-                             'keywords': [], 'criteria': []})
+        requirements.append({'id': f'part-{i + 1}', 'title': part.group(1).strip(), 'description': body})
     if not requirements:
         # Plain checklist: one nonempty line per requirement.
-        requirements = [{'id': f'item-{i + 1}', 'title': line.strip('-* '), 'description': '', 'keywords': [], 'criteria': []}
+        requirements = [{'id': f'item-{i + 1}', 'title': line.strip('-* '), 'description': ''}
                         for i, line in enumerate(text.splitlines()) if line.strip()]
     if not requirements:
         raise ValueError('No requirements supplied')
+    for requirement in requirements:
+        requirement.update(infer_requirement_fields(requirement['title'], requirement['description']))
     return validate_profile({'title': title, 'requirements': requirements})
 
 
