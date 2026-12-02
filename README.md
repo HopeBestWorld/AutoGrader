@@ -254,7 +254,7 @@ Expand **More export formats and full execution records** for individual detaile
 | --- | --- |
 | `START-HERE.txt` | Brief instructions and a guide to interpreting the results. |
 | `TA-report.html` | The same standalone report described above. |
-| `class-results.csv` | Combined class matrix: one row per student with run results, checkmark/cross counts, and every assignment part. |
+| `class-results.csv` | One row per student with code status and a checkmark or cross for each assignment part. |
 | `student-overview.csv` | One row per student with run outcomes, completed/incomplete parts, parts to check first, and a status column for each assignment part. |
 | `part-checklist.csv` | One row per student and assignment part, with the decision, automatic evidence, criteria, suggested next check, evidence locations/excerpts, and reviewer note. |
 | `submission-report.json` | Detailed records, including completion summaries, execution logs, and mock substitution manifests. |

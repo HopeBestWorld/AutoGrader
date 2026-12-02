@@ -169,17 +169,23 @@ def compact_rows(report):
     report=prepare_report(report)
     result=[]
     for student in report['students']:
-        run=student['run_summary'];parts=student['completion_summary']
-        symbols={p['id']:CSV_PART_SYMBOLS[p['category']] for p in parts['parts']}
-        row={'Assignment':report.get('assignment',{}).get('title','Assignment'),'Student':student['student'],
-             'Files':'; '.join(dict.fromkeys(str(e.get('file') or '') for e in student.get('execution',[]) if e.get('file'))) or 'No entrypoint recorded',
-             'Run result':run['answer'],'Test inputs':run['inputs'],'Setup scope':run['setup_scope'],
-             'Parts marked ✅':sum(value=='✅' for value in symbols.values()),
-             'Parts marked ❌':sum(value=='❌' for value in symbols.values()),
-             'Check first':'; '.join(p['title'] for p in parts['parts'] if symbols[p['id']]=='❌') or 'None',
-             'Run reason':run['reason'],'Run next step':run['next_step']}
+        run = student['run_summary']
+        syntax = [script.get('syntax') for script in student.get('scripts', [])]
+        if run['category'] != 'not_run':
+            code_status = run['answer']
+            if run['category'] == 'ran' and run['setup_adaptations']:
+                code_status += ' (adapted setup)'
+        elif any(status and status.startswith('line ') for status in syntax):
+            code_status = 'Syntax error'
+        elif syntax and all(status == 'OK' for status in syntax):
+            code_status = 'Parsed successfully (run untested)'
+        else:
+            code_status = 'Syntax unverified (run untested)'
+        parts = student['completion_summary']['parts']
+        statuses = {part['id']: CSV_PART_SYMBOLS[part['category']] for part in parts}
+        row = {'Student': student['student'], 'Code status': code_status}
         for index,requirement in enumerate(report.get('assignment',{}).get('requirements',[]),1):
-            row[f'{index}. {requirement["title"]}']=symbols[requirement['id']]
+            row[f'{index}. {requirement["title"]}']=statuses[requirement['id']]
         result.append(row)
     return result
 
@@ -408,7 +414,7 @@ Exported: {report['generated_at']}
 1. Open TA-report.html in any browser. It works offline; search/filter students and click a name for the checklist.
 2. Check flagged gaps first, then confirm all parts awaiting review. Criteria, candidate excerpts, file/line locations and reviewer notes are included.
 3. For spreadsheets, use student-overview.csv (one row per student, one column per part) or part-checklist.csv (one row per student and part).
-   class-results.csv is the compact combined sheet: run result, input/setup scope, checkmark/cross counts and one column per assignment part.
+   class-results.csv is the compact combined sheet: code status and one checkmark or cross per assignment part.
 4. submission-report.json contains the detailed record, including execution logs and mock manifests.
 5. execution-next-steps.csv, when present, lists unresolved runtime issues, source/cell lines and suggested follow-up checks. Native follow-up reports retain earlier attempts in execution_history.
 
