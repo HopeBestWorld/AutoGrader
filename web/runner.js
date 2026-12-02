@@ -9,7 +9,7 @@ panel.innerHTML=`<h2>Check submissions — free browser execution</h2>
 <label>Student-specific files ZIP (optional) <input id="run-resources" type="file" accept=".zip"></label>
 <label>Assignment instructions <input id="run-instructions" type="file" accept=".pdf,.txt,.md,.json"></label>
 <label>Fallback checklist <select id="run-preset"><option value="7">Assignment 7</option><option value="8">Assignment 8</option></select></label>
-<label><input id="run-mock" type="checkbox" checked>Generate missing supported data files for mock smoke tests (original inputs unverified)</label>
+<label><input id="run-mock" type="checkbox" checked>Retry with mocks if a supported input is missing (original inputs unverified)</label>
 <label><input id="run-model-mock" type="checkbox" checked>Use the supported model-API test double when needed (synthetic replies, no real AI; model behavior unverified)</label>
 <label>Synthetic corpus word target <input id="run-mock-words" type="number" min="100" max="200000" value="30000"> (increase for hard-coded passage indices; does not recreate the original text)</label>
 <label>Code execution time limit <input id="run-timeout" type="number" min="15" max="600" value="120"> seconds</label>

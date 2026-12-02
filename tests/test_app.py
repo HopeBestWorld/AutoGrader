@@ -78,6 +78,38 @@ class AppTests(unittest.TestCase):
         self.assertEqual(result['returncode'], 0, result['log'])
         self.assertIn('UI_EXECUTION_OK', result['log'])
 
+    def test_review_and_run_from_fresh_upload(self):
+        at = AppTest.from_string(UI).run(timeout=30)
+        self.assertTrue(next(b for b in at.button if b.label == 'Review and run submissions').disabled)
+        next(c for c in at.checkbox if c.label.startswith('Execute student code')).check().run()
+        next(b for b in at.button if b.label == 'Review and run submissions').click().run(timeout=30)
+        self.assertFalse(at.exception)
+        row = at.session_state['report']['rows'][0]
+        self.assertTrue(row['requirements'])
+        self.assertEqual(row['execution'][0]['returncode'], 0)
+        self.assertIn('UI_EXECUTION_OK', row['execution'][0]['log'])
+
+    def test_review_and_run_retries_only_for_supported_missing_inputs(self):
+        for code, should_retry in [
+            ('assert open("missing.txt").read()', True),
+            ('raise ValueError("STUDENT_FAILURE")', False),
+            ('open("missing.bin").read()', False),
+        ]:
+            with self.subTest(code=code):
+                at = AppTest.from_string(UI.replace('print("UI_EXECUTION_OK")', code)).run(timeout=30)
+                next(c for c in at.checkbox if c.label.startswith('Execute student code')).check().run()
+                next(b for b in at.button if b.label == 'Review and run submissions').click().run(timeout=30)
+                self.assertFalse(at.exception)
+                row = at.session_state['report']['rows'][0]
+                self.assertEqual(len(row['execution']), 1)
+                result = row['execution'][0]
+                self.assertEqual(bool(result['mock_requested']), should_retry)
+                self.assertEqual(bool(row.get('execution_history')), should_retry)
+                if should_retry:
+                    self.assertIn('BLOCKED — MISSING FILE', row['execution_history'][0]['status'])
+                    self.assertTrue(result['mock_used'])
+                    self.assertEqual(result['returncode'], 0)
+
     def test_preflight_then_supply_personal_data_and_retry(self):
         script = UI.replace('print("UI_EXECUTION_OK")', 'assert open("book.txt").read() == "real data"')
         script = script.replace("    return Upload(buf.getvalue()) if label == 'Canvas submissions ZIP' else None", "    if label == 'Student-specific files ZIP (optional)' and st.session_state.get('provide_resources'):\n        data=io.BytesIO()\n        with zipfile.ZipFile(data,'w') as z:\n            z.writestr('demo_123/book.txt','real data')\n        return Upload(data.getvalue())\n    return Upload(buf.getvalue()) if label == 'Canvas submissions ZIP' else None")

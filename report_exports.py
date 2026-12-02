@@ -390,7 +390,7 @@ def html_report(report):
                     chunks.append('<p>Last 20,000 characters shown; see submission-report.json for the retained log.</p>')
                 if result.get('original_input_attempt'):
                     previous=result['original_input_attempt']
-                    chunks.append('<details><summary>Supplied-input attempt before synthetic URL fallback</summary><p>The original supplied document was unchanged. This earlier attempt did not finish; the current synthetic-input test has a different scope.</p><p>'+h(previous.get('status',''))+'</p><pre>'+h(str(previous.get('log',''))[-20000:])+'</pre></details>')
+                    chunks.append('<details><summary>Earlier attempt before mock fallback</summary><p>This earlier attempt did not finish. The retry uses a different input setup.</p><p>'+h(previous.get('status',''))+'</p><pre>'+h(str(previous.get('log',''))[-20000:])+'</pre></details>')
             chunks.append('</details>')
         if row.get('execution_history'):
             chunks.append('<details class="part"><summary>Earlier execution attempts (retained history)</summary><p>These attempts are retained for comparison. The class overview summarizes the current active results.</p>')

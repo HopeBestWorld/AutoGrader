@@ -20,6 +20,25 @@ TEXT_PARAGRAPHS = (
 SUPPORTED = {'.html','.htm','.txt', '.csv', '.tsv', '.json', '.jsonl', '.ndjson'}
 
 
+def can_retry_with_mocks(result, fixtures=None):
+    """Identify a failed provided-input attempt with a potentially replaceable resource."""
+    if (result.get('status') not in ('BLOCKED — MISSING FILE / PATH', 'BLOCKED — DEPENDENCY / ENVIRONMENT')
+            and result.get('failure_kind') not in ('missing_dependency', 'missing_input_or_environment')):
+        return False
+    for resource in result.get('missing_resources', []):
+        name = resource['name']
+        if resource['kind'] == 'file':
+            path = Path(name)
+            suffix = Path(path.stem).suffix if path.suffix.lower() == '.gz' else path.suffix
+            if fixtures or suffix.lower() in SUPPORTED:
+                return True
+        if resource['kind'] == 'module':
+            module = name.split('.')[0]
+            if fixtures or module in {'readability_tools', 'sentiment_toolkit', 'spacy', 'en_core_web_sm', 'wordfreq', 'textstat'}:
+                return True
+    return False
+
+
 def synthetic_text(words=18000, hints=None):
     hints=hints or {'starts':[],'ends':[],'phrases':[]}
     paragraphs, count = [], 0

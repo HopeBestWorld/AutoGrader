@@ -36,7 +36,7 @@ from pathlib import Path
 sys.path.insert(0,'/app')
 job=json.loads(job_json)
 from grader_core import group_submissions,load_profile,review_folder,serializable_report,safe_extract
-from browser_execution import run_browser_entry
+from browser_execution import run_browser_with_fallback
 root=Path(tempfile.mkdtemp())
 if job['mode']=='run' and job.get('submission_archive'):
     execution_bytes=base64.b64decode(job['submission_archive'])
@@ -89,7 +89,7 @@ if job['mode']=='review':
         archives[student]={'archive':base64.b64encode(payload).decode('ascii'),'sha256':hashlib.sha256(payload).hexdigest()}
     if job.get('protocol_version',0)>=2:result['_execution_archives']=archives
 else:
-    result=run_browser_entry(groups[job['student']],job['entry'],job.get('mock',False),job.get('mock_words',30000),job.get('model_apis',False))
+    result=run_browser_with_fallback(groups[job['student']],job['entry'],job.get('mock',False),job.get('mock_words',30000),job.get('model_apis',False))
     result['execution_input']={'scope':'one student' if job.get('submission_archive') else 'cohort archive (legacy)','sha256':hashlib.sha256(execution_bytes).hexdigest(),'bytes':len(execution_bytes)}
     from execution_summary import summarize_attempt
     result['outcome']=summarize_attempt(result)

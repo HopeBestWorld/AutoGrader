@@ -343,3 +343,14 @@ def run_browser_entry(folder, entry, mock=False, mock_words=18000, model_apis=Fa
         retried['synthetic_url_fallback']=True
         return retried
     return result
+
+
+def run_browser_with_fallback(folder, entry, allow_mocks=False, mock_words=18000, model_apis=False):
+    from mock_inputs import can_retry_with_mocks
+
+    result = run_browser_entry(folder, entry)
+    if allow_mocks and can_retry_with_mocks(result):
+        retry = run_browser_entry(folder, entry, mock=True, mock_words=mock_words, model_apis=model_apis)
+        retry['original_input_attempt'] = result
+        return retry
+    return result

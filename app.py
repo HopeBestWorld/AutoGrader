@@ -13,6 +13,7 @@ from execution_diagnostics import recovery_rows
 from native_followup import followup_plan, make_colab_notebook
 from browser_resources import resource_hashes
 from prerequisites import preflight_submission
+from mock_inputs import can_retry_with_mocks
 from grader_core import (normalize_execution_results, native_execution_available, group_submissions, load_profile, profile_digest,
                          review_folder, run_entrypoint, safe_extract, serializable_report,
                          unpack_nested, validate_profile)
@@ -91,14 +92,21 @@ def main():
 
     browser_run_requested = st.button('Run submissions', type='primary') if not native_execution else False
     if not native_execution:
-        st.caption('Uses supplied files first, fills supported missing inputs with mocks, and applies reviewed browser setup adaptations when needed. Results identify adapted setup and unverified original behavior. No mode selection is needed.')
+        st.caption('Attempts detected entrypoints with supplied files first. If a supported input is missing, it retries with mocks and labels the result.')
         st.markdown('<div id="submission-run-progress" role="status" aria-live="polite"></div>',unsafe_allow_html=True)
     if browser_run_requested:
         st.info('Browser execution started. Results will return to this table automatically. Open browser execution diagnostics below for progress.')
 
     # Bind results and reviewer decisions to exact archive and requirements.
     review_id = hashlib.sha256(archive.getvalue() + profile_digest(profile).encode()).hexdigest()
-    if st.button('Review submissions (no code execution)', type='primary') or browser_run_requested:
+    native_run_requested = native_execution and st.button(
+        'Review and run submissions', type='primary', disabled=not consent,
+        help='Enable execution in Execution settings. Detected entrypoints run with supplied inputs first, then with mocks if a supported resource is missing.',
+    )
+    state = st.session_state.get('report')
+    needs_review = not state or state['id'] != review_id
+    if (st.button('Review submissions (no code execution)')
+            or browser_run_requested or (native_run_requested and needs_review)):
         try:
             with tempfile.TemporaryDirectory(prefix='grader-review-') as tmp:
                 groups = group_submissions(io.BytesIO(archive.getvalue()), Path(tmp))
@@ -113,6 +121,7 @@ def main():
                 st.session_state['report'] = {'id': review_id, 'rows': rows}
         except Exception as exc:
             st.error(f'Archive review failed: {type(exc).__name__}: {exc}')
+            return
     state = st.session_state.get('report')
     if not state or state['id'] != review_id:
         st.info('Run static review for this archive and checklist. Changing either requires a new review.')
@@ -229,25 +238,46 @@ def main():
                         r['prerequisite_configuration'] = resource_id
         except Exception as exc:
             st.error(f'Prerequisite check failed: {exc}')
-    if st.button('Run selected entrypoints', disabled=not native_execution or not consent or not selected):
+    run_selected = st.button('Run selected entrypoints', disabled=not native_execution or not consent or not selected)
+    if native_run_requested or run_selected:
+        students_to_run = eligible if native_run_requested else selected
+        first_attempt_mock = mock_enabled and not native_run_requested
         try:
             with tempfile.TemporaryDirectory(prefix='grader-batch-') as tmp:
                 groups = group_submissions(io.BytesIO(archive.getvalue()), Path(tmp))
                 shared_root, student_root, mock_root = prepare_uploads(tmp)
                 progress = st.progress(0.0)
-                chosen = [r for r in rows if r['student'] in selected]
+                chosen = [r for r in rows if r['student'] in students_to_run]
                 for i, row in enumerate(chosen):
                     # Retain the latest original-input and mock attempts separately.
-                    row['execution'] = [e for e in row['execution'] if bool(e.get('mock_requested', False)) != mock_enabled]
+                    row['execution'] = [e for e in row['execution'] if not native_run_requested and bool(e.get('mock_requested', False)) != first_attempt_mock]
                     if not row['selected_entrypoints']:
-                        row['execution'].append({'file': '', 'status': 'NOT RUN — SELECT AN ENTRYPOINT', 'log': 'Choose an entrypoint in the student inspector.', 'returncode': None, 'mock_requested': mock_enabled})
+                        row['execution'].append({'file': '', 'status': 'NOT RUN — SELECT AN ENTRYPOINT', 'log': 'Choose an entrypoint in the student inspector.', 'returncode': None, 'mock_requested': first_attempt_mock})
                     for entry in row['selected_entrypoints']:
                         try:
-                            result = run_entrypoint(groups[row['student']], entry, int(timeout), shared_root, mapping, student_root / row['student'] if student_root else None, mock=mock_enabled, mock_fixtures=mock_root, mock_words=int(mock_words))
-                            result['configuration'] = {'shared_zip_sha256': hashlib.sha256(shared.getvalue()).hexdigest() if shared else None, 'student_resources_sha256': hashlib.sha256(resources.getvalue()).hexdigest() if resources else None, 'path_mappings': mapping, 'timeout': int(timeout), 'mock_mode': mock_enabled, 'mock_words': int(mock_words), 'mock_fixtures_sha256': hashlib.sha256(mock_fixtures.getvalue()).hexdigest() if mock_fixtures else None}
+                            run_args = (groups[row['student']], entry, int(timeout), shared_root, mapping,
+                                        student_root / row['student'] if student_root else None)
+                            configuration = {
+                                'shared_zip_sha256': hashlib.sha256(shared.getvalue()).hexdigest() if shared else None,
+                                'student_resources_sha256': hashlib.sha256(resources.getvalue()).hexdigest() if resources else None,
+                                'path_mappings': mapping, 'timeout': int(timeout), 'mock_mode': first_attempt_mock,
+                                'mock_words': int(mock_words),
+                                'mock_fixtures_sha256': hashlib.sha256(mock_fixtures.getvalue()).hexdigest() if mock_fixtures else None,
+                            }
+                            result = run_entrypoint(*run_args, mock=first_attempt_mock,
+                                                    mock_fixtures=mock_root if first_attempt_mock else None,
+                                                    mock_words=int(mock_words))
+                            result['configuration'] = configuration
+                            if native_run_requested and can_retry_with_mocks(result, mock_root):
+                                row.setdefault('execution_history', []).append(
+                                    {key: value for key, value in result.items() if key != 'artifact'}
+                                )
+                                result = run_entrypoint(*run_args, mock=True, mock_fixtures=mock_root,
+                                                        mock_words=int(mock_words))
+                                result['configuration'] = {**configuration, 'mock_mode': True}
                             row['execution'].append(result)
                         except Exception as exc:
-                            row['execution'].append({'file': entry, 'status': 'CHECKER / STAGING ERROR', 'log': f'{type(exc).__name__}: {exc}', 'returncode': None, 'mock_requested': mock_enabled})
+                            row['execution'].append({'file': entry, 'status': 'CHECKER / STAGING ERROR', 'log': f'{type(exc).__name__}: {exc}', 'returncode': None, 'mock_requested': first_attempt_mock})
                     progress.progress((i + 1) / len(chosen), text=f'Checked {i + 1}/{len(chosen)} students')
         except Exception as exc:
             st.error(f'Execution preparation failed: {exc}')
@@ -329,9 +359,9 @@ def main():
             st.write('Execution runtime:',outcome['runtime'])
             st.write('Setup scope:',outcome['setup_scope'])
             if result.get('original_input_attempt'):
-                with st.expander('Supplied-input attempt before synthetic URL fallback'):
+                with st.expander('Earlier attempt before mock fallback'):
                     previous=result['original_input_attempt']
-                    st.write('The supplied document was unchanged. This earlier attempt did not finish; the current synthetic-input test has a different scope.')
+                    st.write('This earlier attempt did not finish. The retry uses a different input setup.')
                     st.write(previous.get('status',''))
                     st.code(previous.get('log',''),language='text')
             st.write('Supplied files referenced:', ', '.join(outcome['supplied_files']) or 'None matched by the input inventory')

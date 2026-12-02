@@ -1,7 +1,7 @@
 import tempfile
 from pathlib import Path
 import unittest
-from browser_execution import run_browser_entry
+from browser_execution import run_browser_entry, run_browser_with_fallback
 
 class BrowserExecutionTests(unittest.TestCase):
     def test_unbound_generated_argument_is_not_a_placeholder_value(self):
@@ -29,6 +29,29 @@ def _(MISSING):
     def test_plain_python_and_failure(self):
         self.assertEqual(self.run_code('assert 2+2==4')['status'],'BROWSER RUN SUCCEEDED')
         self.assertEqual(self.run_code('raise ValueError("real error")')['status'],'BROWSER EXECUTION ERROR')
+    def test_supplied_inputs_first_with_optional_mock_fallback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            entry = root / 'main.py'
+            entry.write_text('assert open("book.txt").read()')
+            (root / 'book.txt').write_text('Supplied text')
+            supplied = run_browser_with_fallback(root, entry.name, allow_mocks=True)
+            self.assertEqual(supplied['status'], 'BROWSER RUN SUCCEEDED')
+            self.assertFalse(supplied['mock_requested'])
+
+            (root / 'book.txt').unlink()
+            blocked = run_browser_with_fallback(root, entry.name)
+            self.assertEqual(blocked['exception_type'], 'FileNotFoundError')
+            retried = run_browser_with_fallback(root, entry.name, allow_mocks=True)
+            self.assertIn('RUN SUCCEEDED', retried['status'], retried['log'])
+            self.assertTrue(retried['mock_used'])
+            self.assertEqual(retried['original_input_attempt']['exception_type'], 'FileNotFoundError')
+
+            entry.write_text('raise ValueError("real error")')
+            failed = run_browser_with_fallback(root, entry.name, allow_mocks=True)
+            self.assertFalse(failed['mock_requested'])
+            self.assertEqual(failed['exception_type'], 'ValueError')
+
     def test_actual_cell_dependencies_and_function_bodies(self):
         source='''import marimo
 app=marimo.App()
