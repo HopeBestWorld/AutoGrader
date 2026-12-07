@@ -307,8 +307,11 @@ def html_report(report):
         if run['category']=='ran':
             text='✓ Passed · Adapted setup' if run['setup_adaptations'] else '✓ Passed · Mock inputs/helpers' if run['uses_mocks'] else '✓ Passed · Supplied inputs'
             style='run-adapted' if run['setup_adaptations'] else 'run-pass'
+        elif run['category']=='not_run':
+            text = '— ' + ('Not run' if run['answer'] == 'Not tested' else run['answer'])
+            style = 'run-not_run'
         else:
-            text={'test_error':'× Test stopped with error','unknown':'? Undetermined','not_run':'— Not tested'}[run['category']]
+            text={'test_error':'× Test stopped with error','unknown':'? Undetermined'}[run['category']]
             style='run-'+('error' if run['category']=='test_error' else run['category'])
         return f'<span class="badge {style}" title="{h(run["answer"]+": "+run["reason"])}">{h(text)}</span>'
     def matrix_badge(part,target):

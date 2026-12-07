@@ -133,7 +133,7 @@ def main():
         st.caption('Attempts detected entrypoints with supplied files first. If a supported input is missing, it retries with mocks and labels the result.')
         st.markdown('<div id="submission-run-progress" role="status" aria-live="polite"></div>',unsafe_allow_html=True)
     if browser_run_requested:
-        st.info('Browser execution started. Results will return to this table automatically. Open browser execution diagnostics below for progress.')
+        st.info('Browser execution requested. Results will return to this table automatically. Open browser execution diagnostics below for progress.')
 
     # Bind results and reviewer decisions to exact archive and requirements.
     archive_bytes = archive.getvalue()

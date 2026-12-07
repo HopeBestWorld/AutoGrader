@@ -110,6 +110,25 @@ def summarize_student(row):
             reason='This submission contains no Python or Jupyter source file.',
             next_step='Download the original notebook and its data files from the submission, then review the updated ZIP.',
         )
+        linked = row.get('linked_python_syntax', [])
+        if any(result.get('status') in ('Parsed successfully', 'Syntax error') for result in linked):
+            summary.update(
+                answer='Syntax check only',
+                reason='AutoGrader checked the syntax of linked Python source.',
+                next_step='To run the submission, include its Python and data files in the ZIP and run it again.',
+            )
+        elif linked:
+            summary.update(
+                answer='Linked source unavailable',
+                reason='AutoGrader could not download the linked Python source.',
+                next_step='Use the linked syntax details to resolve access, then include the source and data files in the ZIP to run them.',
+            )
+        elif row.get('canvas_python_files'):
+            summary.update(
+                answer='Awaiting linked source',
+                reason='The ZIP contains Canvas links to Python files.',
+                next_step='Save the Canvas address in AutoGrader to check the linked files.',
+            )
         return summary
     if not attempts:
         return summarize_attempt({})

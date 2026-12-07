@@ -2,6 +2,17 @@
 const phaseLabels={loading_runtime:'loading Python',loading_packages:'loading packages',loading_application:'loading the app',preparing_files:'preparing files',running_code:'running submitted code',reviewing_submissions:'reviewing submissions',checking_canvas_links:'checking Canvas-linked Python syntax',exporting_report:'creating the report'};
 export const canRetryInterrupted=result=>result?.retryable===false?false:Boolean(result?.retryable)||/^(BROWSER (?:STARTUP |EXECUTION )?TIMEOUT|BROWSER RUNTIME BLOCKED)/.test(result?.status||'');
 
+export async function latestPagesBuild(page,fetchPage=globalThis.fetch) {
+ const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),2000);
+ try {
+  const response=await fetchPage(page,{cache:'no-store',redirect:'error',signal:controller.signal});
+  if(!response.ok)return null;
+  const html=await response.text();
+  return html.match(/^\s*window\.APP_BUILD\s*=\s*["']([a-f0-9]{16})["']\s*;/m)?.[1]||null;
+ }catch{return null;}
+ finally{clearTimeout(timeout);}
+}
+
 export function prepareWorkerRequest({payload,inputs,studentArchives,bundle}) {
  const request={...payload,bundle,protocol_version:2};
  if(payload.mode==='review')return {...inputs,...request};

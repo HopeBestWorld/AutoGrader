@@ -37,6 +37,10 @@ class ReportExportTests(unittest.TestCase):
         row.update(execution=[], scripts=[], canvas_python_files=['main.py', 'helper.py'])
         self.assertEqual(compact_rows(report)[0]['Python syntax'], 'Linked Python awaiting check')
         self.assertIn('Linked Python files awaiting syntax checks', html_report(report).decode())
+        self.assertEqual(overview_rows(report)[0]['Runs?'], 'Awaiting linked source')
+        row['linked_python_syntax'] = [{'file': 'main.py', 'status': 'Unavailable', 'detail': 'Download blocked'}]
+        soup = BeautifulSoup(html_report(report), 'html.parser')
+        self.assertIn('Linked source unavailable', soup.select_one('.run-cell').get_text())
         row['linked_python_syntax'] = [{'file': 'main.py', 'status': 'Parsed successfully', 'detail': ''}]
         self.assertEqual(compact_rows(report)[0]['Python syntax'], 'Syntax check incomplete')
 
@@ -51,7 +55,7 @@ class ReportExportTests(unittest.TestCase):
         self.assertEqual(prepare_report(report)['execution_counts']['not_run'], 1)
         soup = BeautifulSoup(html_report(report), 'html.parser')
         self.assertEqual(soup.select_one('.syntax-cell').get_text(), 'Parsed successfully (linked Python)')
-        self.assertIn('Not tested', soup.select_one('.run-cell').get_text())
+        self.assertIn('Syntax check only', soup.select_one('.run-cell').get_text())
         row['linked_python_syntax'].append({'file': 'helper.py', 'status': 'Unavailable', 'detail': 'HTTP 403'})
         self.assertEqual(compact_rows(report)[0]['Code status'], 'Syntax check incomplete (run untested)')
         row['linked_python_syntax'][1].update(status='Syntax error', detail='Line 1: invalid syntax')

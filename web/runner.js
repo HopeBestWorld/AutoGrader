@@ -1,5 +1,5 @@
 const {runWorkerJob,prepareWorkerRequest,splitReviewResult,canRetryInterrupted,planInterruptedRetries,
- normalizeCanvasOrigin,syntaxReviewPayload}=await import('./worker-client.mjs?build='+encodeURIComponent(window.APP_BUILD||window.APP_BUNDLE));
+ normalizeCanvasOrigin,syntaxReviewPayload,latestPagesBuild}=await import('./worker-client.mjs?build='+encodeURIComponent(window.APP_BUILD||window.APP_BUNDLE));
 const panel=document.getElementById('browser-runner');
 panel.innerHTML=`<h2>Check submissions — free browser execution</h2>
 <p>Upload a Canvas ZIP and assignment instructions. No AI or account is required. Supported Python code runs in a fresh browser worker. Native packages, Jupyter kernels, interactive notebook features and unknown helper APIs may be unsupported.</p>
@@ -22,7 +22,8 @@ panel.innerHTML=`<h2>Check submissions — free browser execution</h2>
 <h3 id="advanced-submission-results-heading" hidden><span class="submission-results-ready">Submission results</span><span class="submission-results-progress">Submission results in progress</span></h3>
 <div id="run-results"></div>`;
 let report=null, inputs=null, studentArchives=null, activeReview=false, activeExecution=false, importingReport=false, inputVersion=0;
-let pendingCanvasFile=null,handlingAction=false;
+let pendingCanvasFile=null,handlingAction=false,staleBuild=false;
+const staleBuildMessage='A newer version of AutoGrader is available. Save any reports you need, then refresh this page before starting browser checks.';
 const canvasOriginKey='autograder-canvas-origin';
 let canvasOrigin='',canvasSettingMessage='';
 try{canvasOrigin=normalizeCanvasOrigin(localStorage.getItem(canvasOriginKey)||'')||'';}catch{}
@@ -106,11 +107,29 @@ new MutationObserver(()=>{
  showSavedCanvasOrigin();
  resumeCanvasReview();
  syncSubmissionResultsHeading();
+ if(staleBuild)status(staleBuildMessage);
 }).observe(document.getElementById('root'),{subtree:true,childList:true,attributes:true,attributeFilter:['data-count']});
 const status=message=>{
- document.getElementById('run-status').textContent=message;
- const live=document.getElementById('submission-run-progress');if(live)live.textContent=message;
+ const text=staleBuild?staleBuildMessage:message;
+ const diagnostics=document.getElementById('run-status');
+ if(diagnostics.textContent!==text)diagnostics.textContent=text;
+ const live=document.getElementById('submission-run-progress');if(live&&live.textContent!==text)live.textContent=text;
 };
+async function canStartBrowserChecks() {
+ const loaded=window.APP_BUILD;
+ if(!loaded)return true;
+ const latest=await latestPagesBuild(window.location.pathname);
+ if(latest)staleBuild=latest!==loaded;
+ if(staleBuild)status(staleBuildMessage);
+ return !staleBuild;
+}
+async function runDiagnosticAction(action) {
+ if(activeReview||activeExecution||importingReport||handlingAction)return;
+ handlingAction=true;
+ syncSubmissionResultsHeading();
+ try{if(await canStartBrowserChecks())await action();}
+ finally{handlingAction=false;resumeCanvasReview();syncSubmissionResultsHeading();}
+}
 function waitForReportImport(digest) {
  return new Promise(resolve=>{
   const ready=()=>document.querySelector('#root #browser-report-ready')?.dataset.resultDigest===digest;
@@ -227,7 +246,7 @@ async function reviewZip(){
   status(`Reviewed ${report.students.length} student groups and ${report.assignment.requirements.length} assignment parts. Evidence is a search aid, not a completion verdict.`+linkedSyntaxSummary(report));
  }catch(error){status(String(error));}finally{button.disabled=false;activeReview=false;syncSubmissionResultsHeading();updateRetryButton();}
 }
-document.getElementById('run-review').onclick=async()=>{try{await reviewZip();}finally{resumeCanvasReview();syncSubmissionResultsHeading();}};
+document.getElementById('run-review').onclick=()=>runDiagnosticAction(reviewZip);
 async function runCode(retryOnly=false){
  if(!report||activeExecution||activeReview)return;
  const currentReport=report;activeExecution=true;syncSubmissionResultsHeading();updateRetryButton();
@@ -266,8 +285,8 @@ async function runCode(retryOnly=false){
   status(`Browser checks completed. ${currentReport.execution_counts.ran} ran, ${currentReport.execution_counts.test_error} had a test error, ${currentReport.execution_counts.unknown} remain undetermined, ${currentReport.execution_counts.not_run} were not tested. `+(imported?'The Streamlit table and TA downloads are updated.':'Use the downloads in browser diagnostics; the Streamlit import has not been confirmed.')+linkedSyntaxSummary(currentReport));
  }finally{activeExecution=false;button.disabled=false;document.getElementById('run-review').disabled=false;document.getElementById('run-handoff').disabled=!report;document.getElementById('run-download').disabled=!report;updateRetryButton();resumeCanvasReview();syncSubmissionResultsHeading();}
 }
-document.getElementById('run-code').onclick=()=>runCode(false);
-document.getElementById('run-retry').onclick=()=>runCode(true);
+document.getElementById('run-code').onclick=()=>runDiagnosticAction(()=>runCode(false));
+document.getElementById('run-retry').onclick=()=>runDiagnosticAction(()=>runCode(true));
 document.getElementById('run-handoff').onclick=async()=>{
  const button=document.getElementById('run-handoff');button.disabled=true;
  try{
@@ -360,6 +379,7 @@ document.addEventListener('click',async event=>{
  handlingAction=true;
  syncSubmissionResultsHeading();
  try {
+  if(!await canStartBrowserChecks())return;
   if(label==='Retry interrupted runs') {
    if(!report||!studentArchives) {
     let previous=null;

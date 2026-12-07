@@ -132,7 +132,15 @@ json.dumps(result)
   if(data.mode==='review') {
    phase('checking_canvas_links');
    try{await checkCanvasSyntax(py,data.canvas_origin,result);}
-   catch{result.linked_python_syntax_error=true;}
+   catch{
+    result.linked_python_syntax_error=true;
+    if(data.canvas_origin&&result.canvas_python_inventory_checked){
+     for(const row of result.students)row.linked_python_syntax=row.canvas_python_files.map(file=>({
+      file,status:'Unavailable',detail:'The browser could not start the linked Python syntax check.',
+     }));
+     result.linked_python_syntax_checked=true;
+    }
+   }
   }
   postMessage({ok:true,result});
  }catch(error) {

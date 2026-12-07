@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {runWorkerJob,prepareWorkerRequest,splitReviewResult,canRetryInterrupted,planInterruptedRetries,
+import {runWorkerJob,prepareWorkerRequest,splitReviewResult,canRetryInterrupted,planInterruptedRetries,latestPagesBuild,
  normalizeCanvasOrigin,checkBrowserCanvasLinks,syntaxReviewPayload} from '../web/worker-client.mjs';
 
 function harness(){
@@ -109,6 +109,21 @@ test('an expired app bundle requests refresh without retrying or failing student
  h.workers[0].onmessage({data:{ok:false,error:'Application bundle unavailable (404)',failure_kind:'browser_app_version_unavailable',action:'Save the report and refresh.',retryable:false}});
  const result=await promise;assert.equal(h.workers.length,1);assert.equal(result.outcome.category,'unknown');
  assert.equal(result.failure_kind,'browser_app_version_unavailable');assert.match(result.outcome.next_step,/refresh/);
+});
+
+test('Pages build comparison reads the advertised build without reusing cached HTML',async()=>{
+ const build=await latestPagesBuild('/AutoGrader/',async(page,options)=>{
+  assert.equal(page,'/AutoGrader/');
+  assert.equal(options.cache,'no-store');
+  assert.equal(options.redirect,'error');
+  assert.ok(options.signal instanceof AbortSignal);
+  return new Response('<script type="module">\n  window.APP_BUILD="0f74c8787b616066";\n</script>');
+ });
+ assert.equal(build,'0f74c8787b616066');
+ const missing=await latestPagesBuild('/AutoGrader/',async()=>new Response('<html>Legacy page</html>'));
+ const unavailable=await latestPagesBuild('/AutoGrader/',async()=>new Response(null,{status:503}));
+ const offline=await latestPagesBuild('/AutoGrader/',async()=>{throw Error('network unavailable');});
+ assert.deepEqual([missing,unavailable,offline],[null,null,null]);
 });
 
 test('Canvas setup stores only the supported HTTPS campus origin',()=>{
