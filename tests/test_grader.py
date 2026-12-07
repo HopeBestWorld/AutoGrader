@@ -122,11 +122,13 @@ class GraderTests(unittest.TestCase):
         self.assertFalse(part['source_unavailable'])
         self.assertEqual(part['evidence'][0]['line'], 4)
 
-        self.write('different-filename.py', 'from marimo import App as Notebook\napp = Notebook()\n')
-        part = review_folder(self.root, profile)['requirements'][0]
+        self.write('different-filename.py', 'from marimo import ui\n')
+        row = review_folder(self.root, profile)
+        part = row['requirements'][0]
         self.assertFalse(part['source_unavailable'])
         self.assertEqual(part['evidence'][0]['file'], 'different-filename.py')
-        self.assertEqual(part['evidence'][0]['line'], 2)
+        self.assertEqual(part['evidence'][0]['line'], 1)
+        self.assertFalse(row['scripts'][0]['marimo'])
         self.assertEqual(part['review'], 'Needs review')
         self.write('different-filename.py', 'print("marimo")\n')
         part = review_folder(self.root, profile)['requirements'][0]

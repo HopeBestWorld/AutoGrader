@@ -85,7 +85,7 @@ class CanvasLinkSyntaxTests(unittest.TestCase):
         self.assertNotIn('fixture-secret', json.dumps(results))
 
     def test_transfers_marimo_location_without_linked_source_or_legacy_changes(self):
-        source = b'import marimo as mo\napp = mo.App()\nraise AssertionError("must never run")\n'
+        source = b'# Setup\nimport marimo as mo\nraise AssertionError("must never run")\n'
         notebook = parse_linked_source(source, 'linked.py', 'text/x-python')
         self.assertEqual(notebook, {'file': 'linked.py', 'status': 'Parsed successfully', 'detail': '', 'marimo_line': 2})
         plain = parse_linked_source(b'print(42)', 'plain.py', 'text/x-python')

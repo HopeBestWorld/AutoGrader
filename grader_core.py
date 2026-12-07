@@ -240,6 +240,19 @@ def read_source(path):
         return handle.read()
 
 
+def marimo_import_line(tree):
+    """Return the first import from marimo or one of its submodules."""
+    imports = (
+        node.lineno for node in ast.walk(tree)
+        if (
+            isinstance(node, ast.Import) and any(alias.name.split('.')[0] == 'marimo' for alias in node.names)
+        ) or (
+            isinstance(node, ast.ImportFrom) and node.level == 0 and (node.module or '').split('.')[0] == 'marimo'
+        )
+    )
+    return min(imports, default=0)
+
+
 def marimo_notebook_line(tree):
     """Return the line of a marimo App call, including standard import aliases."""
     modules = set()
@@ -276,7 +289,8 @@ def source_blocks(source, name):
                 imports.add(alias.name.split('.')[0])
         elif isinstance(node, ast.ImportFrom):
             imports.add((node.module or '').split('.')[0])
-    marimo_line = marimo_notebook_line(tree)
+    marimo_line = marimo_import_line(tree)
+    marimo_notebook = bool(marimo_notebook_line(tree))
     disabled = 0
     stop_calls = 0
     for node in ast.walk(tree):
@@ -308,7 +322,7 @@ def source_blocks(source, name):
                 continue
             excerpt = '\n'.join(lines[node.lineno - 1:min(node.end_lineno, node.lineno + 5)])
             blocks.append({'file': name, 'line': node.lineno, 'kind': 'code', 'text': excerpt})
-    return blocks, {'syntax': 'OK', 'imports': sorted(imports - {''}), 'marimo': bool(marimo_line), 'marimo_line': marimo_line,
+    return blocks, {'syntax': 'OK', 'imports': sorted(imports - {''}), 'marimo': marimo_notebook, 'marimo_line': marimo_line,
                     'disabled_cells': disabled, 'path_literals': sorted(paths), 'stop_calls': stop_calls}
 
 
@@ -420,7 +434,7 @@ def refresh_marimo_evidence(row):
     inspected = [item for item in [*bundled, *linked] if 'marimo_line' in item]
     evidence = [
         {'file': item['file'], 'line': item['marimo_line'], 'kind': 'code',
-         'text': 'Marimo application found in the Python source.', 'matched_terms': ['marimo']}
+         'text': 'Marimo use found in the Python source.', 'matched_terms': ['marimo']}
         for item in inspected if item['marimo_line'] > 0
     ]
     linked_count = len(row.get('canvas_python_files', []))

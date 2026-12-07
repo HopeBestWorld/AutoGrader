@@ -8,7 +8,7 @@ import re
 from urllib.parse import parse_qs, urlencode, urlsplit
 from zipfile import ZipFile
 
-from grader_core import CANVAS_TEXT_ENTRY, MAX_MEMBERS, MAX_TEXT, marimo_notebook_line
+from grader_core import CANVAS_TEXT_ENTRY, MAX_MEMBERS, MAX_TEXT, marimo_import_line
 
 
 FILE_LINK = re.compile(r'/users/(\d+)/files/(\d+)')
@@ -125,4 +125,4 @@ def parse_linked_source(source_bytes, filename, content_type):
         return {'file': filename, 'status': 'Syntax error', 'detail': f'Line {exc.lineno or "unknown"}: {exc.msg}'}
     except (OverflowError, RecursionError, ValueError):
         return {'file': filename, 'status': 'Unavailable', 'detail': 'Python could not compile this file for a syntax check.'}
-    return {'file': filename, 'status': 'Parsed successfully', 'detail': '', 'marimo_line': marimo_notebook_line(tree)}
+    return {'file': filename, 'status': 'Parsed successfully', 'detail': '', 'marimo_line': marimo_import_line(tree)}
