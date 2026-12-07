@@ -186,16 +186,18 @@ test('Canvas batch timeout stops starting queued downloads',async()=>{
 });
 
 test('syntax-only upload leaves source, verifiers and execution records out',()=>{
+ const checklist_evidence={topic:[{file:'paper.py',line:4,kind:'code',text:'fit(x)',matched_terms:['fit']}]};
  const report={archive_sha256:'archive',assignment_digest:'checklist',browser_resources:{},students:[{
   student:'test_1',execution:[{log:'prior'}],requirements:[{}],
-  linked_python_syntax:[{file:'paper.py',status:'Parsed successfully',detail:'',marimo_line:2,url:'verifier',source:'raw'},
+  linked_python_syntax:[{file:'paper.py',status:'Parsed successfully',detail:'',marimo_line:2,
+   evidence_profile_digest:'checklist',checklist_evidence,url:'verifier',source:'raw'},
    {file:'legacy.py',status:'Syntax error',detail:'Line 1'}],
  }]};
  const payload=syntaxReviewPayload(report);
  assert.equal(payload.syntax_only,true);
  assert.equal(payload.linked_python_syntax_checked,true);
  assert.deepEqual(payload.students,[{student:'test_1',linked_python_syntax:[
-  {file:'paper.py',status:'Parsed successfully',detail:'',marimo_line:2},
+  {file:'paper.py',status:'Parsed successfully',detail:'',marimo_line:2,evidence_profile_digest:'checklist',checklist_evidence},
   {file:'legacy.py',status:'Syntax error',detail:'Line 1'},
  ]}]);
  assert.doesNotMatch(JSON.stringify(payload),/source":|verifier|prior|execution/);

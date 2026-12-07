@@ -118,7 +118,7 @@ with patch.object(DeltaGenerator, 'subheader', record_subheader):
         script = UI.replace('class Upload(io.BytesIO):', """    z.writestr(zipfile.ZipInfo('demo_123_text.html'), '<p>Canvas link wrapper</p>')
 class Upload(io.BytesIO):""")
         script = script.replace('app.main()', """from unittest.mock import patch
-def linked_syntax(archive_bytes, canvas_url):
+def linked_syntax(archive_bytes, canvas_url, profile):
     assert canvas_url == 'https://school.instructure.com'
     with zipfile.ZipFile(io.BytesIO(archive_bytes)) as archive:
         assert 'demo_123_text.html' in archive.namelist()
@@ -166,7 +166,7 @@ class Upload(io.BytesIO):""")
         script = script.replace("if label == 'Canvas submissions ZIP' else None",
                                 "if label == 'Canvas submissions ZIP' and st.session_state.get('has_archive') else None")
         script = script.replace('app.main()', """from unittest.mock import patch
-def linked_syntax(archive_bytes, canvas_url):
+def linked_syntax(archive_bytes, canvas_url, profile):
     assert canvas_url == 'https://school.instructure.com'
     st.session_state['linked_checks'] = st.session_state.get('linked_checks', 0) + 1
     return {'demo_123': [{'file': 'linked.py', 'status': 'Parsed successfully', 'detail': ''}]}
@@ -201,7 +201,7 @@ with patch('canvas_link_syntax.check_canvas_link_syntax', side_effect=linked_syn
 
     def test_native_pending_links_resume_on_set_canvas_address(self):
         script = LINKED_UI.replace('app.main()', """from unittest.mock import patch
-def check_links(archive_bytes, canvas_url):
+def check_links(archive_bytes, canvas_url, profile):
     assert canvas_url == 'https://school.instructure.com'
     st.session_state['linked_checks'] = st.session_state.get('linked_checks', 0) + 1
     return {'demo_123': [{'file': 'linked.py', 'status': 'Parsed successfully', 'detail': ''}]}
@@ -235,6 +235,69 @@ with patch('canvas_link_syntax.check_canvas_link_syntax', side_effect=check_link
         at.run(timeout=30)
         self.assertEqual(at.session_state['linked_checks'], 1)
 
+    def test_native_linked_source_adds_part_two_evidence_without_execution(self):
+        script = LINKED_UI.replace('app.main()', r"""from email.message import Message
+from types import SimpleNamespace
+from unittest.mock import patch
+
+source = (
+    b'raise RuntimeError("This source must never run")\n'
+    b'mo.md("Our concept of narrative specificity asks annotators to judge '
+    b'how clearly a passage names concrete people, places, or events.")\n'
+)
+
+def open_link(*args, **kwargs):
+    response = io.BytesIO(source)
+    response.headers = Message()
+    response.headers['Content-Type'] = 'text/x-python'
+    return response
+
+with (
+    patch('canvas_link_syntax.build_opener', return_value=SimpleNamespace(open=open_link)) as download,
+    patch('app.run_entrypoint', side_effect=AssertionError('Static review must not run code.')),
+):
+    app.main()
+st.session_state['download_checks'] = st.session_state.get('download_checks', 0) + download.call_count""")
+        at = AppTest.from_string(script).run(timeout=30)
+        profile = {
+            'title': 'Assignment 9: Annotation',
+            'requirements': [
+                {'id': 'part-1', 'title': 'Part 1: Setup', 'keywords': ['marimo']},
+                {'id': 'part-2', 'title': 'Part 2: Define a concept', 'keywords': ['specificity'], 'evidence_types': ['prose']},
+            ],
+        }
+        next(t for t in at.text_area if t.label == 'Checklist JSON').set_value(json.dumps(profile)).run()
+        next(b for b in at.button if b.label.startswith('Review submissions')).click().run(timeout=30)
+        self.assertFalse(at.exception)
+        self.assertEqual(at.session_state['download_checks'], 0)
+        row = at.session_state['report']['rows'][0]
+        self.assertEqual(row['requirements'][1]['evidence'], [])
+        decisions = [s for s in at.selectbox if s.label == 'Completion decision']
+        decisions[1].select('Complete').run()
+
+        next(t for t in at.text_input if t.label == 'Canvas assignment URL').set_value(
+            'https://school.instructure.com/courses/111').run(timeout=30)
+        self.assertFalse(at.exception)
+        self.assertEqual(at.session_state['download_checks'], 1)
+        row = at.session_state['report']['rows'][0]
+        part_two = row['requirements'][1]
+        self.assertEqual(part_two['evidence_status'], 'EVIDENCE FOUND — REVIEW')
+        self.assertEqual(part_two['evidence'][0]['file'], 'linked.py')
+        self.assertIn('narrative specificity', part_two['evidence'][0]['text'])
+        self.assertEqual(part_two['review'], 'Complete')
+        self.assertEqual(row['execution'], [])
+
+        at.run(timeout=30)
+        self.assertEqual(at.session_state['download_checks'], 1)
+        profile['requirements'][1]['keywords'] = ['different concept']
+        next(t for t in at.text_area if t.label == 'Checklist JSON').set_value(json.dumps(profile)).run()
+        next(b for b in at.button if b.label.startswith('Review submissions')).click().run(timeout=30)
+        self.assertFalse(at.exception)
+        self.assertEqual(at.session_state['download_checks'], 2)
+        row = at.session_state['report']['rows'][0]
+        self.assertEqual(row['requirements'][1]['evidence'], [])
+        self.assertEqual(row['execution'], [])
+
     def test_pages_canvas_address_is_available_before_zip_upload(self):
         at = AppTest.from_string("""import app
 from unittest.mock import patch
@@ -254,15 +317,22 @@ with patch('app.native_execution_available', return_value=False), patch('streaml
     report_mode = st.session_state.get('browser_report')
     if label == 'Browser execution results (automatic)' and report_mode:
         profile = load_profile((app.ROOT / 'assignments/assignment-7.json').read_bytes(), 'a.json')
+        digest = profile_digest(profile)
         attempt = {'file': 'main.py', 'status': 'BROWSER EXECUTION ERROR', 'log': report_mode}
         linked = {'file': 'linked.py', 'status': 'Parsed successfully', 'detail': 'untrusted field stripped',
                   'source': 'must not persist'}
-        if report_mode != 'combined':
+        if report_mode == 'combined':
+            linked['evidence_profile_digest'] = digest
+            linked['checklist_evidence'] = {'part-2': [{
+                'file': 'linked.py', 'line': 10, 'kind': 'prose', 'matched_terms': ['fiction'],
+                'text': 'The fiction collection comprises segments from one classic novel selected for the sentiment analysis.',
+            }]}
+        else:
             linked['status'] = 'Syntax error'
         if report_mode == 'invalid':
             linked['file'] = 'https://school.instructure.com/linked.py'
         report = {'archive_sha256': hashlib.sha256(buf.getvalue()).hexdigest(),
-                  'assignment_digest': profile_digest(profile),
+                  'assignment_digest': digest,
                   'syntax_only': report_mode != 'combined', 'linked_python_syntax_checked': True,
                   'students': [{'student': 'demo_123', 'execution': [attempt], 'linked_python_syntax': [linked]}]}
         if report_mode == 'different-checklist':
@@ -290,6 +360,7 @@ with patch('app.native_execution_available', return_value=False):
         row = at.session_state['report']['rows'][0]
         self.assertEqual(row['linked_python_syntax'][0]['status'], 'Parsed successfully')
         self.assertNotIn('source', row['linked_python_syntax'][0])
+        self.assertEqual(row['requirements'][1]['evidence'][0]['file'], 'linked.py')
         self.assertEqual(row['execution'][0]['log'], 'combined')
         self.assertFalse(any('id="canvas-links-pending"' in m.value for m in at.markdown))
         next(s for s in at.selectbox if s.label == 'Completion decision').select('Complete').run()
@@ -299,6 +370,7 @@ with patch('app.native_execution_available', return_value=False):
         self.assertFalse(at.exception)
         row = at.session_state['report']['rows'][0]
         self.assertEqual(row['linked_python_syntax'][0]['status'], 'Syntax error')
+        self.assertEqual(row['requirements'][1]['evidence'], [])
         self.assertEqual(row['execution'][0]['log'], 'combined')
         self.assertEqual(row['requirements'][0]['review'], 'Complete')
 

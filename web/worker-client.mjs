@@ -39,9 +39,13 @@ export function normalizeCanvasOrigin(address) {
  return null;
 }
 
-function syntaxRecord({file,status,detail,marimo_line}) {
+function syntaxRecord({file,status,detail,marimo_line,evidence_profile_digest,checklist_evidence}) {
  const record={file,status,detail};
  if(status==='Parsed successfully'&&Number.isSafeInteger(marimo_line)&&marimo_line>=0)record.marimo_line=marimo_line;
+ if(status==='Parsed successfully'&&typeof evidence_profile_digest==='string'&&checklist_evidence&&typeof checklist_evidence==='object'&&!Array.isArray(checklist_evidence)){
+  record.evidence_profile_digest=evidence_profile_digest;
+  record.checklist_evidence=checklist_evidence;
+ }
  return record;
 }
 

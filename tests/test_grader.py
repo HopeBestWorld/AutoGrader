@@ -7,8 +7,9 @@ import unittest
 import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from grader_core import (completion_status, group_submissions, inspect_folder, load_profile,
-                         profile_from_text, refresh_marimo_evidence, review_folder, run_entrypoint, safe_extract,
+from grader_core import (completion_status, group_submissions, inspect_folder, linked_source_evidence, load_profile,
+                         profile_digest, profile_from_text, refresh_linked_evidence, refresh_marimo_evidence,
+                         review_folder, run_entrypoint, safe_extract,
                          serializable_report, validate_profile)
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -134,6 +135,29 @@ class GraderTests(unittest.TestCase):
         part = review_folder(self.root, profile)['requirements'][0]
         self.assertFalse(part['source_unavailable'])
         self.assertFalse(part['evidence'])
+
+    def test_linked_evidence_complements_bundled_evidence_for_the_same_checklist(self):
+        profile = validate_profile({'title': 'Annotation', 'requirements': [{
+            'id': 'part-2', 'title': 'Define a concept', 'keywords': ['scale'],
+            'evidence_types': ['code', 'prose'],
+        }]})
+        self.write('notes.txt', 'The scale is a guide for raters who have read each original text passage.')
+        row = review_folder(self.root, profile)
+        part = row['requirements'][0]
+        self.assertEqual(part['missing_evidence_types'], ['code'])
+        linked = linked_source_evidence('scale = range(1, 6)\n', 'linked.py', profile)
+        row['linked_python_syntax'] = [{
+            'file': 'linked.py', 'evidence_profile_digest': profile_digest(profile), 'checklist_evidence': linked,
+        }]
+        part['review'] = 'Complete'
+        refresh_linked_evidence(row, profile)
+        refresh_linked_evidence(row, profile)
+        self.assertEqual(part['evidence_status'], 'EVIDENCE FOUND — REVIEW')
+        self.assertEqual(part['review'], 'Complete')
+        self.assertEqual([block['file'] for block in part['evidence']], ['notes.txt', 'linked.py'])
+        refresh_linked_evidence(row, {**profile, 'title': 'A different checklist'})
+        self.assertEqual(part['missing_evidence_types'], ['code'])
+        self.assertEqual([block['file'] for block in part['evidence']], ['notes.txt'])
 
     def test_static_review_does_not_execute_and_headings_not_answers(self):
         self.write('main.py', 'raise RuntimeError("MUST NOT RUN")\nimport marimo\napp = marimo.App()\n@app.cell\ndef _(mo):\n    mo.md("## Part 3: Predictions")\n    return\n')

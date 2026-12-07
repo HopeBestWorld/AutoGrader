@@ -11,7 +11,8 @@ from zipfile import ZipFile
 
 from canvas_link_syntax import CanvasFileRedirects, check_canvas_link_syntax
 from canvas_link_sources import list_python_links, parse_linked_source
-from linked_syntax_report import make_linked_syntax_report, read_linked_syntax_report
+from grader_core import profile_digest, validate_profile
+from linked_syntax_report import REPORT_TYPE, make_linked_syntax_report, read_linked_syntax_report
 
 
 def anchor(owner, file_id, name, origin=''):
@@ -103,6 +104,48 @@ class CanvasLinkSyntaxTests(unittest.TestCase):
             report['students'][0]['files'][0]['marimo_line'] = invalid
             with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, 'invalid marimo line'):
                 read_linked_syntax_report(json.dumps(report), 'archive', ['student_12'])
+
+    def test_linked_check_extracts_and_transfers_profile_bound_excerpts(self):
+        profile = validate_profile({'title': 'Fixture', 'requirements': [
+            {'id': 'score', 'title': 'Score', 'evidence_types': ['code'], 'keywords': ['café_score']},
+        ]})
+        digest = profile_digest(profile)
+        archive = BytesIO()
+        with ZipFile(archive, 'w') as bundle:
+            bundle.writestr('student_12_text.html', anchor(12, 1, 'linked.py'))
+        response = BytesIO('# coding: latin-1\ncafé_score = 3\nraise AssertionError("must never run")\n'.encode('latin-1'))
+        response.headers = Message()
+        response.headers['Content-Type'] = 'text/x-python'
+        with patch('canvas_link_syntax.build_opener') as opener:
+            opener.return_value.open.return_value = response
+            checked, = check_canvas_link_syntax(archive.getvalue(), 'https://canvas.cornell.edu', profile)['student_12']
+        self.assertEqual(checked['evidence_profile_digest'], digest)
+        excerpt, = checked['checklist_evidence']['score']
+        self.assertEqual(excerpt['text'], 'café_score = 3')
+        self.assertEqual((excerpt['file'], excerpt['line']), ('linked.py', 2))
+
+        manual = make_linked_syntax_report('archive', [{'student': 'student_12', 'linked_python_syntax': [checked]}])
+        self.assertNotIn(b'checklist_evidence', manual)
+        self.assertNotIn(b'evidence_profile_digest', manual)
+        wire = {'type': REPORT_TYPE, 'archive_sha256': 'archive', 'assignment_digest': digest, 'students': [
+            {'student': 'student_12', 'files': [{**checked, 'checklist_evidence': {'score': [
+                {**excerpt, 'url': 'private-url', 'source': 'must not persist'},
+                {**excerpt, 'file': 'different.py'},
+            ]}}]},
+        ]}
+        payload = json.dumps(wire)
+        result = read_linked_syntax_report(payload, 'archive', ['student_12'], evidence_profile_digest=digest)
+        self.assertEqual(result, {'student_12': [checked]})
+        for different_digest in (None, 'another-profile'):
+            result = read_linked_syntax_report(payload, 'archive', ['student_12'], evidence_profile_digest=different_digest)
+            self.assertNotIn('checklist_evidence', result['student_12'][0])
+        wire['assignment_digest'] = 'another-profile'
+        result = read_linked_syntax_report(json.dumps(wire), 'archive', ['student_12'], evidence_profile_digest=digest)
+        self.assertNotIn('checklist_evidence', result['student_12'][0])
+        wire['assignment_digest'] = digest
+        wire['students'][0]['files'][0]['evidence_profile_digest'] = 'another-profile'
+        result = read_linked_syntax_report(json.dumps(wire), 'archive', ['student_12'], evidence_profile_digest=digest)
+        self.assertNotIn('checklist_evidence', result['student_12'][0])
 
     def test_rejects_untrusted_origins_and_redirects(self):
         for address in ('http://canvas.cornell.edu', 'https://canvas.cornell.edu.other.example',

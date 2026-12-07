@@ -273,11 +273,12 @@ def marimo_notebook_line(tree):
     return min(calls, default=0)
 
 
-def source_blocks(source, name):
+def source_blocks(source, name, tree=None):
     """AST-only analysis: don't execute imports, eval, notebook cells, or markup."""
     blocks = []
     try:
-        tree = ast.parse(source)
+        if tree is None:
+            tree = ast.parse(source)
     except SyntaxError as exc:
         return [], {'syntax': f'line {exc.lineno}: {exc.msg}', 'imports': [], 'marimo': False,
                     'disabled_cells': 0, 'path_literals': [], 'stop_calls': 0}
@@ -424,6 +425,59 @@ def evidence_for(requirement, blocks):
     return found
 
 
+def evidence_fields(requirement, evidence):
+    kinds = {'prose' if block['kind'] == 'attachment' else block['kind'] for block in evidence}
+    missing = sorted(set(requirement.get('evidence_types', [])) - kinds)
+    status = ('PARTIAL EVIDENCE — REVIEW' if missing else 'EVIDENCE FOUND — REVIEW') if evidence else 'NO MATCH FOUND — REVIEW'
+    return {'evidence': evidence, 'missing_evidence_types': missing, 'evidence_status': status}
+
+
+def linked_source_evidence(source_text, filename, profile, tree=None):
+    """Keep checklist excerpts from readable linked source instead of retaining the file."""
+    blocks, _ = source_blocks(source_text, filename, tree)
+    results = {}
+    for part in profile['requirements']:
+        if part.get('evidence_check') == 'marimo_notebook':
+            continue
+        matches = evidence_for(part, blocks)
+        excerpts = []
+        for kind in ('code', 'prose'):
+            selected = [block for block in matches if block['kind'] == kind][:2]
+            excerpts.extend({**block, 'text': block['text'][:1200]} for block in selected)
+        if excerpts:
+            results[part['id']] = excerpts
+    return results
+
+
+def refresh_linked_evidence(row, profile):
+    """Merge matching linked excerpts into a review without changing completion decisions."""
+    linked = row.get('linked_python_syntax', [])
+    digest = profile_digest(profile) if linked else ''
+    bundled = {Path(script['file']).name for script in row.get('scripts', [])}
+    for requirement in row['requirements']:
+        if requirement.get('evidence_check') == 'marimo_notebook':
+            continue
+        prior = requirement.get('evidence', [])
+        bundled_evidence = [block for block in prior if block.get('origin') != 'canvas_linked_python']
+        linked_evidence = [
+            {**block, 'origin': 'canvas_linked_python'}
+            for record in linked
+            if record.get('evidence_profile_digest') == digest and record['file'] not in bundled
+            for block in record.get('checklist_evidence', {}).get(requirement['id'], [])
+        ]
+        if not linked_evidence and len(bundled_evidence) == len(prior):
+            continue
+        unique = {}
+        for block in [*bundled_evidence, *linked_evidence]:
+            unique.setdefault((block['file'], block['line'], block['kind']), block)
+        blocks = list(unique.values())
+        if set(requirement.get('evidence_types', [])) == {'code', 'prose'}:
+            code = [block for block in blocks if block['kind'] == 'code'][:4]
+            prose = [block for block in blocks if block['kind'] != 'code'][:4]
+            blocks = prose + code
+        requirement.update(evidence_fields(requirement, blocks[:8]))
+
+
 def refresh_marimo_evidence(row):
     """Update structural evidence from available source, preserving reviewer decisions."""
     requirements = [req for req in row['requirements'] if req.get('evidence_check') == 'marimo_notebook']
@@ -452,10 +506,7 @@ def review_folder(folder, profile, student='submission'):
     requirements = []
     for req in profile['requirements']:
         evidence = [] if req.get('evidence_check') == 'marimo_notebook' else evidence_for(req, audit['blocks'])
-        kinds = {'prose' if b['kind'] == 'attachment' else b['kind'] for b in evidence}
-        missing_types = sorted(set(req.get('evidence_types', [])) - kinds)
-        status = ('PARTIAL EVIDENCE — REVIEW' if missing_types else 'EVIDENCE FOUND — REVIEW') if evidence else 'NO MATCH FOUND — REVIEW'
-        requirements.append({**req, 'evidence': evidence, 'missing_evidence_types': missing_types, 'evidence_status': status,
+        requirements.append({**req, **evidence_fields(req, evidence),
                              'review': 'Needs review', 'review_note': ''})
     entries = [s['file'] for s in audit['scripts'] if s['marimo'] or s['file'].endswith('.ipynb')]
     if not entries:

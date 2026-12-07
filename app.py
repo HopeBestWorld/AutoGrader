@@ -18,7 +18,7 @@ from mock_inputs import can_retry_with_mocks
 from linked_syntax_report import REPORT_TYPE, make_linked_syntax_report, read_linked_syntax_report
 from canvas_link_sources import canvas_origin as trusted_canvas_origin, list_python_links
 from grader_core import (normalize_execution_results, native_execution_available, group_submissions, load_profile, profile_digest,
-                         refresh_marimo_evidence, review_folder, run_entrypoint, safe_extract, serializable_report,
+                         refresh_linked_evidence, refresh_marimo_evidence, review_folder, run_entrypoint, safe_extract, serializable_report,
                          unpack_nested, validate_profile)
 
 ROOT = Path(__file__).parent
@@ -138,7 +138,8 @@ def main():
     # Bind results and reviewer decisions to exact archive and requirements.
     archive_bytes = archive.getvalue()
     archive_sha256 = hashlib.sha256(archive_bytes).hexdigest()
-    review_id = hashlib.sha256(archive_bytes + profile_digest(profile).encode()).hexdigest()
+    assignment_digest = profile_digest(profile)
+    review_id = hashlib.sha256(archive_bytes + assignment_digest.encode()).hexdigest()
     native_run_requested = native_execution and st.button(
         'Review and run submissions', type='primary', disabled=not consent,
         help='Enable execution in Execution settings. Detected entrypoints run with supplied inputs first, then with mocks if a supported resource is missing.',
@@ -184,14 +185,14 @@ def main():
     if native_execution and canvas_origin:
         from canvas_link_syntax import check_canvas_link_syntax
 
-        linked_key = (archive_sha256, canvas_origin)
+        linked_key = (archive_sha256, canvas_origin, assignment_digest)
         cached_key, cached_results = st.session_state.get('native_linked_syntax', (None, None))
         should_check = review_requested or native_run_requested or any(row.get('canvas_python_files') for row in rows)
         if linked_check_requested or (should_check and cached_key != linked_key):
             results_heading.subheader(RESULTS_IN_PROGRESS)
             try:
-                with st.spinner('Checking linked Python syntax…'):
-                    cached_results = check_canvas_link_syntax(archive_bytes, canvas_origin)
+                with st.spinner('Checking linked Python syntax and checklist evidence…'):
+                    cached_results = check_canvas_link_syntax(archive_bytes, canvas_origin, profile=profile)
             except (OSError, ValueError, RuntimeError):
                 cached_results = None
             cached_key = linked_key
@@ -215,7 +216,7 @@ def main():
         try:
             incoming = json.loads(browser_result_upload.getvalue())
             if not isinstance(incoming,dict):raise ValueError('Expected a report JSON object.')
-            if incoming.get('archive_sha256') != archive_sha256 or incoming.get('assignment_digest') != profile_digest(profile):
+            if incoming.get('archive_sha256') != archive_sha256 or incoming.get('assignment_digest') != assignment_digest:
                 st.warning('Browser results belong to different submissions or checklist; run the current inputs again.')
             else:
                 digest = hashlib.sha256(browser_result_upload.getvalue()).hexdigest()
@@ -230,6 +231,7 @@ def main():
                     syntax_report = {
                         'type': REPORT_TYPE,
                         'archive_sha256': incoming['archive_sha256'],
+                        'assignment_digest': incoming['assignment_digest'],
                         'students': [
                             {'student': record['student'], 'files': record.get('linked_python_syntax', [])}
                             for record in students
@@ -237,6 +239,7 @@ def main():
                     }
                     state['browser_linked_syntax'] = read_linked_syntax_report(
                         json.dumps(syntax_report), archive_sha256, [row['student'] for row in rows],
+                        evidence_profile_digest=assignment_digest,
                     )
                     state['applied_browser_syntax_digest'] = digest
                 resources_match = incoming.get('browser_resources', resource_hashes()) == browser_resources
@@ -264,7 +267,7 @@ def main():
         try:
             incoming=json.loads(native_result_upload.getvalue())
             if not isinstance(incoming,dict):raise ValueError('Expected a native report JSON object.')
-            if incoming.get('archive_sha256')!=archive_sha256 or incoming.get('assignment_digest')!=profile_digest(profile):
+            if incoming.get('archive_sha256')!=archive_sha256 or incoming.get('assignment_digest')!=assignment_digest:
                 raise ValueError('The native results belong to different submissions or a different checklist.')
             if not incoming.get('native_followup'):
                 raise ValueError('Choose submission-report.json from a native follow-up TA ZIP.')
@@ -308,6 +311,7 @@ def main():
         else:
             row['linked_python_syntax'] = linked_results.get(row['student'], [])
         refresh_marimo_evidence(row)
+        refresh_linked_evidence(row, profile)
         discovered = Counter(row.get('canvas_python_files', []))
         checked = Counter(result['file'] for result in row.get('linked_python_syntax', []))
         if remaining := discovered - checked:

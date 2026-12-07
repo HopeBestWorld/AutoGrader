@@ -5,10 +5,13 @@ from html.parser import HTMLParser
 from io import BytesIO
 from pathlib import PurePosixPath
 import re
+import tokenize
 from urllib.parse import parse_qs, urlencode, urlsplit
 from zipfile import ZipFile
 
-from grader_core import CANVAS_TEXT_ENTRY, MAX_MEMBERS, MAX_TEXT, marimo_import_line
+from grader_core import (
+    CANVAS_TEXT_ENTRY, MAX_MEMBERS, MAX_TEXT, linked_source_evidence, marimo_import_line, profile_digest,
+)
 
 
 FILE_LINK = re.compile(r'/users/(\d+)/files/(\d+)')
@@ -111,7 +114,7 @@ def list_python_links(archive_bytes, origin=None):
     return list(targets.values())
 
 
-def parse_linked_source(source_bytes, filename, content_type):
+def parse_linked_source(source_bytes, filename, content_type, profile=None):
     content_type = content_type.partition(';')[0].strip().lower()
     if len(source_bytes) > MAX_PYTHON_BYTES:
         return {'file': filename, 'status': 'Unavailable', 'detail': 'The linked Python file exceeds 20 MiB.'}
@@ -125,4 +128,10 @@ def parse_linked_source(source_bytes, filename, content_type):
         return {'file': filename, 'status': 'Syntax error', 'detail': f'Line {exc.lineno or "unknown"}: {exc.msg}'}
     except (OverflowError, RecursionError, ValueError):
         return {'file': filename, 'status': 'Unavailable', 'detail': 'Python could not compile this file for a syntax check.'}
-    return {'file': filename, 'status': 'Parsed successfully', 'detail': '', 'marimo_line': marimo_import_line(tree)}
+    result = {'file': filename, 'status': 'Parsed successfully', 'detail': '', 'marimo_line': marimo_import_line(tree)}
+    if profile is not None:
+        encoding, _ = tokenize.detect_encoding(BytesIO(source_bytes).readline)
+        source_text = source_bytes.decode(encoding)
+        result['evidence_profile_digest'] = profile_digest(profile)
+        result['checklist_evidence'] = linked_source_evidence(source_text, filename, profile, tree)
+    return result

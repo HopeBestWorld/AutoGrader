@@ -5,7 +5,7 @@ async function checkCanvasSyntax(py,origin,result) {
 from canvas_link_sources import allowed_canvas_download, list_python_links, parse_linked_source, MAX_PYTHON_BYTES
 
 def parse_browser_source(source, filename, content_type):
-    return json.dumps(parse_linked_source(bytes(source.to_py()), filename, content_type))
+    return json.dumps(parse_linked_source(bytes(source.to_py()), filename, content_type, profile))
 
 json.dumps(list_python_links(execution_bytes, job.get("canvas_origin") or None))
 `));
@@ -35,11 +35,12 @@ json.dumps(list_python_links(execution_bytes, job.get("canvas_origin") or None))
  if(!linkedRows.length)return;
  py.globals.set('linked_rows_json',JSON.stringify(linkedRows));
  const refreshed=JSON.parse(py.runPython(`
-from grader_core import refresh_marimo_evidence
+from grader_core import refresh_linked_evidence, refresh_marimo_evidence
 
 linked_rows = json.loads(linked_rows_json)
 for row in linked_rows:
     refresh_marimo_evidence(row)
+    refresh_linked_evidence(row, profile)
 json.dumps(linked_rows)
 `));
  for(const row of refreshed)Object.assign(students.get(row.student),row);
