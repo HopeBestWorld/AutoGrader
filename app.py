@@ -15,7 +15,7 @@ from native_followup import followup_plan, make_colab_notebook
 from browser_resources import resource_hashes
 from prerequisites import preflight_submission
 from mock_inputs import can_retry_with_mocks
-from linked_syntax_report import make_linked_syntax_report, read_linked_syntax_report
+from linked_syntax_report import REPORT_TYPE, make_linked_syntax_report, read_linked_syntax_report
 from grader_core import (normalize_execution_results, native_execution_available, group_submissions, load_profile, profile_digest,
                          review_folder, run_entrypoint, safe_extract, serializable_report,
                          unpack_nested, validate_profile)
@@ -88,21 +88,31 @@ def main():
     except Exception as exc:
         st.error(f'Invalid path mappings: {exc}')
         return
-    if not archive:
-        st.info('Choose an assignment checklist and upload a Canvas submissions ZIP to begin. Static review does not execute code.')
-        return
-
+    canvas_origin = None
     linked_check_requested = False
     linked_syntax_upload = None
     linked_panel = st.expander('Canvas-linked Python files')
     with linked_panel:
         if native_execution:
-            st.caption('Check the Python syntax of files linked in Canvas text submissions.')
-            canvas_url = st.text_input('Canvas assignment URL').strip()
-            linked_check_requested = st.button('Check linked Python syntax', disabled=not canvas_url)
+            from canvas_link_sources import canvas_origin as trusted_canvas_origin
+
+            st.caption('Set the Canvas address once per session. Reviewing or running a ZIP then checks the syntax of linked Python files.')
+            canvas_url = st.text_input('Canvas assignment URL', help='A course URL on the same Canvas site also works.').strip()
+            if canvas_url:
+                try:
+                    canvas_origin = trusted_canvas_origin(canvas_url)
+                except ValueError as exc:
+                    st.warning(str(exc))
+            linked_check_requested = st.button('Check linked Python syntax', disabled=not (archive and canvas_origin))
         else:
-            st.caption('Check the links in the native app using this same original Canvas ZIP. Download linked syntax results there, then upload that JSON here.')
-            linked_syntax_upload = st.file_uploader('Import linked Python syntax results (optional)', type=['json'])
+            st.caption('Save your Canvas course or assignment address in Browser execution diagnostics below. Review or run the ZIP to check the syntax of linked Python files.')
+            linked_syntax_upload = st.file_uploader(
+                'Import linked Python syntax results (optional)', type=['json'],
+                help='If the browser cannot reach the links, check the same ZIP in the native app and import its linked-python-syntax.json here.',
+            )
+    if not archive:
+        st.info('Choose an assignment checklist and upload a Canvas submissions ZIP to begin. Static review does not execute code.')
+        return
 
     browser_run_requested = st.button('Run submissions', type='primary') if not native_execution else False
     if not native_execution:
@@ -121,8 +131,8 @@ def main():
     )
     state = st.session_state.get('report')
     needs_review = not state or state['id'] != review_id
-    if (st.button('Review submissions (no code execution)')
-            or browser_run_requested or ((native_run_requested or linked_check_requested) and needs_review)):
+    review_requested = st.button('Review submissions (no code execution)')
+    if needs_review and (review_requested or browser_run_requested or native_run_requested or linked_check_requested):
         try:
             with tempfile.TemporaryDirectory(prefix='grader-review-') as tmp:
                 groups = group_submissions(io.BytesIO(archive_bytes), Path(tmp))
@@ -144,44 +154,23 @@ def main():
         return
     rows = state['rows']
     linked_results = None
-    if linked_check_requested:
+    if native_execution and canvas_origin:
         from canvas_link_syntax import check_canvas_link_syntax
 
-        try:
-            with st.spinner('Checking linked Python syntax…'):
-                linked_results = check_canvas_link_syntax(archive_bytes, canvas_url)
-        except (OSError, ValueError, RuntimeError):
-            linked_panel.error('The linked Python check could not start. Check the Canvas assignment URL and try again.')
-    if not native_execution:
-        linked_data = linked_syntax_upload.getvalue() if linked_syntax_upload else None
-        linked_digest = hashlib.sha256(linked_data).hexdigest() if linked_data is not None else None
-        if linked_digest != state.get('linked_syntax_import_digest'):
-            for row in rows:
-                row.pop('linked_python_syntax', None)
-            state['linked_syntax_import_digest'] = linked_digest
-            state.pop('linked_python_syntax_checked', None)
-            state.pop('linked_syntax_import_error', None)
-            if linked_data is not None:
-                try:
-                    linked_results = read_linked_syntax_report(linked_data, archive_sha256, [row['student'] for row in rows])
-                except ValueError as exc:
-                    state['linked_syntax_import_error'] = str(exc)
-        if state.get('linked_syntax_import_error'):
-            linked_panel.warning(state['linked_syntax_import_error'])
-    if linked_results is not None:
-        for row in rows:
-            row['linked_python_syntax'] = linked_results.get(row['student'], [])
-        state['linked_python_syntax_checked'] = True
-    if state.get('linked_python_syntax_checked'):
-        counts = Counter(result['status'] for row in rows for result in row['linked_python_syntax'])
-        if counts:
-            linked_panel.info(f"{counts['Parsed successfully']} parsed successfully · "
-                              f"{counts['Syntax error']} with syntax errors · {counts['Unavailable']} unavailable.")
-        else:
-            linked_panel.info('No linked Python files were found in the Canvas text submissions.')
-        if native_execution:
-            linked_panel.download_button('Download linked syntax results', make_linked_syntax_report(archive_sha256, rows),
-                                         'linked-python-syntax.json', 'application/json')
+        linked_key = (archive_sha256, canvas_origin)
+        cached_key, cached_results = st.session_state.get('native_linked_syntax', (None, None))
+        if linked_check_requested or ((review_requested or native_run_requested) and cached_key != linked_key):
+            try:
+                with st.spinner('Checking linked Python syntax…'):
+                    cached_results = check_canvas_link_syntax(archive_bytes, canvas_origin)
+            except (OSError, ValueError, RuntimeError):
+                cached_results = None
+            cached_key = linked_key
+            st.session_state['native_linked_syntax'] = (cached_key, cached_results)
+        if cached_key == linked_key:
+            linked_results = cached_results
+            if linked_results is None:
+                linked_panel.error('The linked Python check could not start. Check the Canvas assignment URL and try again.')
 
     browser_resources=resource_hashes(shared.getvalue() if shared else None,resources.getvalue() if resources else None)
     if state.get('execution_source')=='browser' and state.get('browser_resources',resource_hashes())!=browser_resources:
@@ -199,21 +188,46 @@ def main():
             if not isinstance(incoming,dict):raise ValueError('Expected a report JSON object.')
             if incoming.get('archive_sha256') != archive_sha256 or incoming.get('assignment_digest') != profile_digest(profile):
                 st.warning('Browser results belong to different submissions or checklist; run the current inputs again.')
-            elif incoming.get('browser_resources',resource_hashes())!=browser_resources:
-                st.warning('Supporting ZIPs changed. Run submissions again to test the current course/student files; earlier results are retained in history.')
             else:
-                lookup = {r['student']:r for r in incoming.get('students',[])}
-                browser_result_digest = hashlib.sha256(browser_result_upload.getvalue()).hexdigest()
-                if browser_result_digest!=state.get('applied_browser_digest'):
-                    normalized={key:normalize_execution_results(value.get('execution',[])) for key,value in lookup.items()}
-                    for current in rows:
-                        if current['student'] in normalized:
-                            current['execution']=normalized[current['student']]
-                            current['resource_staging']=lookup[current['student']].get('resource_staging',[])
-                    state['applied_browser_digest']=browser_result_digest
-                    state.pop('native_followup',None)
-                    state['execution_source']='browser'
-                    state['browser_resources']=browser_resources
+                digest = hashlib.sha256(browser_result_upload.getvalue()).hexdigest()
+                syntax_only = incoming.get('syntax_only', False)
+                syntax_checked = incoming.get('linked_python_syntax_checked', False)
+                if not isinstance(syntax_only, bool) or not isinstance(syntax_checked, bool):
+                    raise ValueError('Expected boolean linked syntax flags.')
+                students = incoming.get('students', [])
+                if not isinstance(students, list) or any(not isinstance(record, dict) for record in students):
+                    raise ValueError('Expected a list of browser result records.')
+                if syntax_checked and digest != state.get('applied_browser_syntax_digest'):
+                    syntax_report = {
+                        'type': REPORT_TYPE,
+                        'archive_sha256': incoming['archive_sha256'],
+                        'students': [
+                            {'student': record['student'], 'files': record.get('linked_python_syntax', [])}
+                            for record in students
+                        ],
+                    }
+                    state['browser_linked_syntax'] = read_linked_syntax_report(
+                        json.dumps(syntax_report), archive_sha256, [row['student'] for row in rows],
+                    )
+                    state['applied_browser_syntax_digest'] = digest
+                resources_match = incoming.get('browser_resources', resource_hashes()) == browser_resources
+                if syntax_only:
+                    browser_result_digest = digest
+                elif not resources_match:
+                    st.warning('Supporting ZIPs changed. Run submissions again to test the current course/student files; earlier results are retained in history.')
+                else:
+                    if digest != state.get('applied_browser_digest'):
+                        lookup = {r['student']:r for r in students}
+                        normalized={key:normalize_execution_results(value.get('execution',[])) for key,value in lookup.items()}
+                        for current in rows:
+                            if current['student'] in normalized:
+                                current['execution']=normalized[current['student']]
+                                current['resource_staging']=lookup[current['student']].get('resource_staging',[])
+                        state['applied_browser_digest']=digest
+                        state.pop('native_followup',None)
+                        state['execution_source']='browser'
+                        state['browser_resources']=browser_resources
+                    browser_result_digest = digest
         except (ValueError,TypeError,KeyError) as exc:
             st.warning(f'Cannot read browser execution results: {exc}')
 
@@ -240,6 +254,38 @@ def main():
             st.warning(f'Cannot import native follow-up results: {exc}')
     native_results_applied=state.get('execution_source')=='native follow-up'
     browser_results_applied=state.get('execution_source')=='browser' and any(r['execution'] for r in rows)
+
+    if not native_execution:
+        linked_data = linked_syntax_upload.getvalue() if linked_syntax_upload else None
+        linked_digest = hashlib.sha256(linked_data).hexdigest() if linked_data is not None else None
+        if linked_digest != state.get('linked_syntax_import_digest'):
+            state['linked_syntax_import_digest'] = linked_digest
+            state.pop('imported_linked_syntax', None)
+            state.pop('linked_syntax_import_error', None)
+            if linked_data is not None:
+                try:
+                    state['imported_linked_syntax'] = read_linked_syntax_report(
+                        linked_data, archive_sha256, [row['student'] for row in rows],
+                    )
+                except ValueError as exc:
+                    state['linked_syntax_import_error'] = str(exc)
+        if state.get('linked_syntax_import_error'):
+            linked_panel.warning(state['linked_syntax_import_error'])
+        linked_results = state.get('imported_linked_syntax', state.get('browser_linked_syntax'))
+    for row in rows:
+        if linked_results is None:
+            row.pop('linked_python_syntax', None)
+        else:
+            row['linked_python_syntax'] = linked_results.get(row['student'], [])
+    if linked_results is not None:
+        counts = Counter(result['status'] for row in rows for result in row['linked_python_syntax'])
+        if counts:
+            linked_panel.info(f"{counts['Parsed successfully']} parsed successfully · "
+                              f"{counts['Syntax error']} with syntax errors · {counts['Unavailable']} unavailable.")
+        else:
+            linked_panel.info('No linked Python files were found in the Canvas text submissions.')
+        linked_panel.download_button('Download linked syntax results', make_linked_syntax_report(archive_sha256, rows),
+                                     'linked-python-syntax.json', 'application/json')
 
     if not rows:
         st.warning('No submissions found in this archive.')

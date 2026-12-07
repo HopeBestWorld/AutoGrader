@@ -1,5 +1,33 @@
 /* One student per fresh worker. Progress separates runtime loading from execution. */
 importScripts('https://cdn.jsdelivr.net/pyodide/v0.28.3/full/pyodide.js');
+async function checkCanvasSyntax(py,origin,result) {
+ const clientURL=new URL('./worker-client.mjs',self.location.href);
+ clientURL.search=self.location.search;
+ const {checkBrowserCanvasLinks}=await import(clientURL);
+ const targets=JSON.parse(py.runPython(`
+from canvas_link_sources import allowed_canvas_download, list_python_links, parse_linked_source, MAX_PYTHON_BYTES
+
+def parse_browser_source(source, filename, content_type):
+    return json.dumps(parse_linked_source(bytes(source.to_py()), filename, content_type))
+
+json.dumps(list_python_links(execution_bytes, job["canvas_origin"]))
+`));
+ const parse=py.globals.get('parse_browser_source'),allowedDownload=py.globals.get('allowed_canvas_download');
+ let checked;
+ try {
+  checked=await checkBrowserCanvasLinks(targets,{
+   origin,allowedDownload,maxBytes:py.runPython('MAX_PYTHON_BYTES'),
+   parseSource:(source,name,contentType)=>JSON.parse(parse(source,name,contentType)),
+  });
+ }finally{parse.destroy();allowedDownload.destroy();}
+ const students=new Map(result.students.map(row=>[row.student,row]));
+ for(const {student,file,status,detail} of checked) {
+  const row=students.get(student);
+  if(row)(row.linked_python_syntax??=[]).push({file,status,detail});
+ }
+ result.linked_python_syntax_checked=true;
+}
+
 onmessage=async({data})=>{
  let currentPhase='loading_runtime',applicationUnavailable=false;
  const phase=value=>{currentPhase=value;if(data.protocol_version>=2)postMessage({type:'progress',phase:value});};
@@ -95,7 +123,13 @@ else:
     result['outcome']=summarize_attempt(result)
 json.dumps(result)
 `);
-  postMessage({ok:true,result:JSON.parse(text)});
+  const result=JSON.parse(text);
+  if(data.mode==='review'&&data.canvas_origin) {
+   phase('checking_canvas_links');
+   try{await checkCanvasSyntax(py,data.canvas_origin,result);}
+   catch{result.linked_python_syntax_error=true;}
+  }
+  postMessage({ok:true,result});
  }catch(error) {
   const detail=[String(error),error?.stack].filter(Boolean).join('\n');
   postMessage({ok:false,error:detail,phase:currentPhase,retryable:!applicationUnavailable&&currentPhase!=='preparing_files'&&currentPhase!=='reviewing_submissions',

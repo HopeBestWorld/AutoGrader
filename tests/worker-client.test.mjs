@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {runWorkerJob,prepareWorkerRequest,splitReviewResult,canRetryInterrupted,planInterruptedRetries} from '../web/worker-client.mjs';
+import {runWorkerJob,prepareWorkerRequest,splitReviewResult,canRetryInterrupted,planInterruptedRetries,
+ normalizeCanvasOrigin,checkBrowserCanvasLinks,syntaxReviewPayload} from '../web/worker-client.mjs';
 
 function harness(){
  let time=0,sequence=0;const tasks=new Map(),workers=[];
@@ -108,4 +109,74 @@ test('an expired app bundle requests refresh without retrying or failing student
  h.workers[0].onmessage({data:{ok:false,error:'Application bundle unavailable (404)',failure_kind:'browser_app_version_unavailable',action:'Save the report and refresh.',retryable:false}});
  const result=await promise;assert.equal(h.workers.length,1);assert.equal(result.outcome.category,'unknown');
  assert.equal(result.failure_kind,'browser_app_version_unavailable');assert.match(result.outcome.next_step,/refresh/);
+});
+
+test('Canvas setup stores only the supported HTTPS campus origin',()=>{
+ assert.equal(normalizeCanvasOrigin(' https://canvas.cornell.edu/courses/3?verifier=private#section '),'https://canvas.cornell.edu');
+ assert.equal(normalizeCanvasOrigin('https://school.instructure.com:443/a'),'https://school.instructure.com');
+ for(const input of ['https://canvas.cornell.edu.evil.test','http://canvas.cornell.edu','https://x@y.instructure.com','https://a.instructure.com:8443']) {
+  assert.equal(normalizeCanvasOrigin(input),null);
+ }
+ assert.equal(normalizeCanvasOrigin(''),'');
+});
+
+test('Canvas browser checks limit responses and retain only sanitized syntax outcomes',async()=>{
+ const origin='https://canvas.cornell.edu';
+ const links=['pass','cors','large','redirect','403'].map(file=>({
+  student:'test_1',file:file+'.py',url:`${origin}/${file}?verifier=private`,
+ }));
+ const parsed=[];
+ const outcomes=await checkBrowserCanvasLinks(links,{
+  origin,allowedDownload:(expected,target)=>target.startsWith(expected+'/'),maxBytes:6,
+  fetchFile:async(url,options)=>{
+   assert.ok(url.startsWith(origin+'/'));
+   assert.equal(options.mode,'cors');assert.equal(options.credentials,'omit');
+   assert.equal(options.referrerPolicy,'no-referrer');
+   const name=new URL(url).pathname;
+   if(name==='/cors')throw new Error('not visible in report '+url);
+   if(name==='/403')return new Response(null,{status:403});
+   if(name==='/large')return new Response('too many bytes');
+   const response=new Response('p = 1',{headers:{'Content-Type':'text/plain'}});
+   if(name==='/redirect')Object.defineProperty(response,'url',{value:'https://example.invalid/file?private'});
+   return response;
+  },
+  parseSource(source,file,mime){
+   parsed.push([file,new TextDecoder().decode(source),mime]);
+   return {file,status:'Parsed successfully',detail:'',source,url:'private'};
+  },
+ });
+ assert.deepEqual(parsed,[['pass.py','p = 1','text/plain']]);
+ assert.deepEqual(outcomes.map(result=>result.status),['Parsed successfully','Unavailable','Unavailable','Unavailable','Unavailable']);
+ assert.match(outcomes[1].detail,/cross-origin/);
+ assert.match(outcomes[2].detail,/size limit/);
+ assert.match(outcomes[3].detail,/unsupported file host/);
+ assert.match(outcomes[4].detail,/HTTP 403/);
+ assert.doesNotMatch(JSON.stringify(outcomes),/verifier|private|p = 1|source":/);
+});
+
+test('Canvas batch timeout stops starting queued downloads',async()=>{
+ const links=Array.from({length:4},(_,i)=>({student:'test_1',file:`${i}.py`,url:`https://canvas.cornell.edu/${i}`}));
+ let started=0;
+ const outcomes=await checkBrowserCanvasLinks(links,{
+  origin:'https://canvas.cornell.edu',allowedDownload:()=>true,parseSource:()=>assert.fail('No response should parse'),
+  timeoutMs:1000,batchTimeoutMs:10,concurrency:2,
+  fetchFile:(url,{signal})=>new Promise((resolve,reject)=>{
+   started++;
+   signal.addEventListener('abort',()=>reject(Error('aborted '+url)),{once:true});
+  }),
+ });
+ assert.equal(started,2);
+ assert.ok(outcomes.every(result=>result.status==='Unavailable'&&result.detail.includes('time limit')));
+});
+
+test('syntax-only upload leaves source, verifiers and execution records out',()=>{
+ const report={archive_sha256:'archive',assignment_digest:'checklist',browser_resources:{},students:[{
+  student:'test_1',execution:[{log:'prior'}],requirements:[{}],
+  linked_python_syntax:[{file:'paper.py',status:'Syntax error',detail:'Line 2',url:'verifier',source:'raw'}],
+ }]};
+ const payload=syntaxReviewPayload(report);
+ assert.equal(payload.syntax_only,true);
+ assert.equal(payload.linked_python_syntax_checked,true);
+ assert.deepEqual(payload.students,[{student:'test_1',linked_python_syntax:[{file:'paper.py',status:'Syntax error',detail:'Line 2'}]}]);
+ assert.doesNotMatch(JSON.stringify(payload),/source":|verifier|prior|execution/);
 });

@@ -83,7 +83,7 @@ class AppTests(unittest.TestCase):
 class Upload(io.BytesIO):""")
         script = script.replace('app.main()', """from unittest.mock import patch
 def linked_syntax(archive_bytes, canvas_url):
-    assert canvas_url == 'https://canvas.example.test/courses/111/assignments/222'
+    assert canvas_url == 'https://school.instructure.com'
     with zipfile.ZipFile(io.BytesIO(archive_bytes)) as archive:
         assert 'demo_123_text.html' in archive.namelist()
     st.session_state['linked_checks'] = st.session_state.get('linked_checks', 0) + 1
@@ -98,7 +98,7 @@ with patch('canvas_link_syntax.check_canvas_link_syntax', side_effect=linked_syn
 
         self.assertTrue(check_button().disabled)
         next(t for t in at.text_input if t.label == 'Canvas assignment URL').set_value(
-            'https://canvas.example.test/courses/111/assignments/222').run()
+            'https://school.instructure.com/courses/111/assignments/222').run()
         self.assertNotIn('linked_checks', at.session_state)
         check_button().click().run(timeout=30)
         self.assertFalse(at.exception)
@@ -122,6 +122,98 @@ with patch('canvas_link_syntax.check_canvas_link_syntax', side_effect=linked_syn
         self.assertEqual(row['requirements'][0]['review'], 'Complete')
         self.assertEqual(row['selected_entrypoints'], [])
         self.assertEqual(row['execution'], [prior_attempt])
+
+    def test_native_review_and_run_automatically_check_canvas_links(self):
+        script = UI.replace('class Upload(io.BytesIO):', """    if st.session_state.get('new_archive'):
+        z.writestr(zipfile.ZipInfo('demo_123_789_note.txt'), 'New submission note')
+class Upload(io.BytesIO):""")
+        script = script.replace("if label == 'Canvas submissions ZIP' else None",
+                                "if label == 'Canvas submissions ZIP' and st.session_state.get('has_archive') else None")
+        script = script.replace('app.main()', """from unittest.mock import patch
+def linked_syntax(archive_bytes, canvas_url):
+    assert canvas_url == 'https://school.instructure.com'
+    st.session_state['linked_checks'] = st.session_state.get('linked_checks', 0) + 1
+    return {'demo_123': [{'file': 'linked.py', 'status': 'Parsed successfully', 'detail': ''}]}
+with patch('canvas_link_syntax.check_canvas_link_syntax', side_effect=linked_syntax):
+    app.main()""")
+        at = AppTest.from_string(script).run(timeout=30)
+        address = next(t for t in at.text_input if t.label == 'Canvas assignment URL')
+        address.set_value('https://school.instructure.com/courses/111').run()
+        self.assertNotIn('linked_checks', at.session_state)
+        at.session_state['has_archive'] = True
+        at.run()
+        next(b for b in at.button if b.label.startswith('Review submissions')).click().run(timeout=30)
+        self.assertFalse(at.exception)
+        self.assertEqual(at.session_state['linked_checks'], 1)
+        row = at.session_state['report']['rows'][0]
+        self.assertEqual(row['linked_python_syntax'][0]['status'], 'Parsed successfully')
+        self.assertEqual(row['execution'], [])
+
+        next(c for c in at.checkbox if c.label.startswith('Execute student code')).check().run()
+        next(b for b in at.button if b.label == 'Review and run submissions').click().run(timeout=30)
+        self.assertEqual(at.session_state['linked_checks'], 1)
+        self.assertEqual(at.session_state['report']['rows'][0]['execution'][0]['returncode'], 0)
+
+        at.session_state['new_archive'] = True
+        at.run()
+        next(b for b in at.button if b.label == 'Review and run submissions').click().run(timeout=30)
+        self.assertFalse(at.exception)
+        self.assertEqual(at.session_state['linked_checks'], 2)
+        row = at.session_state['report']['rows'][0]
+        self.assertEqual(row['linked_python_syntax'][0]['status'], 'Parsed successfully')
+        self.assertEqual(row['execution'][0]['returncode'], 0)
+
+    def test_pages_automatic_linked_syntax_preserves_execution_and_review(self):
+        script = UI.replace("    return Upload(buf.getvalue()) if label == 'Canvas submissions ZIP' else None", """    import hashlib, json
+    from grader_core import load_profile, profile_digest
+    report_mode = st.session_state.get('browser_report')
+    if label == 'Browser execution results (automatic)' and report_mode:
+        profile = load_profile((app.ROOT / 'assignments/assignment-7.json').read_bytes(), 'a.json')
+        attempt = {'file': 'main.py', 'status': 'BROWSER EXECUTION ERROR', 'log': report_mode}
+        linked = {'file': 'linked.py', 'status': 'Parsed successfully', 'detail': 'untrusted field stripped',
+                  'source': 'must not persist'}
+        if report_mode != 'combined':
+            linked['status'] = 'Syntax error'
+        if report_mode == 'invalid':
+            linked['file'] = 'https://school.instructure.com/linked.py'
+        report = {'archive_sha256': hashlib.sha256(buf.getvalue()).hexdigest(),
+                  'assignment_digest': profile_digest(profile),
+                  'syntax_only': report_mode != 'combined', 'linked_python_syntax_checked': True,
+                  'students': [{'student': 'demo_123', 'execution': [attempt], 'linked_python_syntax': [linked]}]}
+        if report_mode == 'different-checklist':
+            report['assignment_digest'] = '0' * 64
+        return Upload(json.dumps(report).encode())
+    return Upload(buf.getvalue()) if label == 'Canvas submissions ZIP' else None""")
+        script = script.replace('app.main()', """from unittest.mock import patch
+with patch('app.native_execution_available', return_value=False):
+    app.main()""")
+        at = AppTest.from_string(script).run(timeout=30)
+        at.session_state['browser_report'] = 'combined'
+        next(b for b in at.button if b.label == 'Run submissions').click().run(timeout=30)
+        self.assertFalse(at.exception)
+        row = at.session_state['report']['rows'][0]
+        self.assertEqual(row['linked_python_syntax'][0]['status'], 'Parsed successfully')
+        self.assertNotIn('source', row['linked_python_syntax'][0])
+        self.assertEqual(row['execution'][0]['log'], 'combined')
+        next(s for s in at.selectbox if s.label == 'Completion decision').select('Complete').run()
+
+        at.session_state['browser_report'] = 'syntax-only'
+        next(b for b in at.button if b.label.startswith('Review submissions')).click().run(timeout=30)
+        self.assertFalse(at.exception)
+        row = at.session_state['report']['rows'][0]
+        self.assertEqual(row['linked_python_syntax'][0]['status'], 'Syntax error')
+        self.assertEqual(row['execution'][0]['log'], 'combined')
+        self.assertEqual(row['requirements'][0]['review'], 'Complete')
+
+        for mode, message in [('invalid', 'invalid file record'), ('different-checklist', 'different submissions or checklist')]:
+            with self.subTest(mode=mode):
+                at.session_state['browser_report'] = mode
+                at.run(timeout=30)
+                self.assertFalse(at.exception)
+                self.assertTrue(any(message in warning.value for warning in at.warning))
+                row = at.session_state['report']['rows'][0]
+                self.assertEqual(row['linked_python_syntax'][0]['status'], 'Syntax error')
+                self.assertEqual(row['execution'][0]['log'], 'combined')
 
     def test_pages_imports_linked_syntax_for_the_matching_zip(self):
         script = UI.replace("    return Upload(buf.getvalue()) if label == 'Canvas submissions ZIP' else None", """    import hashlib

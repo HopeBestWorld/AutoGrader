@@ -1,0 +1,117 @@
+"""Discover and syntax-check Canvas-linked Python sources in either runtime."""
+
+from html.parser import HTMLParser
+from io import BytesIO
+from pathlib import PurePosixPath
+import re
+from urllib.parse import parse_qs, urlencode, urlsplit
+from zipfile import ZipFile
+
+from grader_core import CANVAS_TEXT_ENTRY, MAX_MEMBERS, MAX_TEXT
+
+
+FILE_LINK = re.compile(r'/users/(\d+)/files/(\d+)')
+MAX_PYTHON_BYTES = 20 * 1024**2
+
+
+def canvas_origin(address):
+    try:
+        url = urlsplit(address.strip())
+        host = url.hostname or ''
+        if (
+            url.scheme == 'https' and not url.username and not url.password
+            and url.port in (None, 443)
+            and (host == 'canvas.cornell.edu' or host.endswith('.instructure.com'))
+        ):
+            return f'https://{host}'
+    except ValueError:
+        pass
+    raise ValueError('Enter an HTTPS Canvas course or assignment URL on canvas.cornell.edu or instructure.com.')
+
+
+def allowed_canvas_download(origin, address):
+    try:
+        target = urlsplit(address)
+        host = target.hostname or ''
+        return (
+            target.scheme == 'https' and not target.username and not target.password
+            and target.port in (None, 443)
+            and (
+                host == urlsplit(origin).hostname
+                or host.endswith(('.inscloudgate.net', '.canvas-user-content.com'))
+                or re.fullmatch(r'canvas-user-content\.s3(?:[.-][a-z0-9-]+)?\.amazonaws\.com', host) is not None
+            )
+        )
+    except ValueError:
+        return False
+
+
+class CanvasPythonLinks(HTMLParser):
+    def __init__(self, origin, student_id):
+        super().__init__()
+        self.origin = origin
+        self.student_id = student_id
+        self.files = {}
+
+    def handle_starttag(self, tag, attrs):
+        if tag != 'a':
+            return
+        fields = dict(attrs)
+        name = fields.get('title') or ''
+        if not name.lower().endswith('.py') or re.search(r'[/\\:\x00-\x1f]', name):
+            return
+        try:
+            url = urlsplit(fields.get('href') or '')
+        except ValueError:
+            return
+        if (url.scheme or url.netloc) and f'{url.scheme}://{url.netloc}' != self.origin:
+            return
+        file_link = FILE_LINK.fullmatch(url.path)
+        verifiers = parse_qs(url.query).get('verifier', [])
+        if not file_link or file_link[1] != self.student_id or len(verifiers) != 1:
+            return
+        file_id = file_link[2]
+        query = urlencode({'verifier': verifiers[0]})
+        self.files.setdefault(file_id, (name, f'{self.origin}/files/{file_id}/download?{query}'))
+
+
+def list_python_links(archive_bytes, origin):
+    """Return private download targets for this archive. Do not include them in a report."""
+    origin = canvas_origin(origin)
+    targets = {}
+    with ZipFile(BytesIO(archive_bytes)) as archive:
+        members = archive.infolist()
+        if len(members) > MAX_MEMBERS:
+            raise ValueError('ZIP exceeds the 10,000 entry limit.')
+        for member in members:
+            if member.is_dir() or member.file_size > MAX_TEXT:
+                continue
+            path = PurePosixPath(member.filename.replace('\\', '/'))
+            if '__MACOSX' in path.parts or any(part.startswith('._') for part in path.parts):
+                continue
+            match = CANVAS_TEXT_ENTRY.fullmatch(path.name)
+            if match:
+                student, student_id, _ = match.groups()
+                parser = CanvasPythonLinks(origin, student_id)
+                parser.feed(archive.read(member).decode('utf-8', errors='replace'))
+                parser.close()
+                for file_id, (name, url) in parser.files.items():
+                    key = f'{student}_{student_id}'
+                    targets.setdefault((key, file_id), {'student': key, 'file': name, 'url': url})
+    return list(targets.values())
+
+
+def parse_linked_source(source_bytes, filename, content_type):
+    content_type = content_type.partition(';')[0].strip().lower()
+    if len(source_bytes) > MAX_PYTHON_BYTES:
+        return {'file': filename, 'status': 'Unavailable', 'detail': 'The linked Python file exceeds 20 MiB.'}
+    head = source_bytes[:4096].lstrip(b'\xef\xbb\xbf \r\n\t').lower()
+    if content_type in ('text/html', 'application/xhtml+xml', 'application/json') or head.startswith((b'<!doctype html', b'<html')):
+        return {'file': filename, 'status': 'Unavailable', 'detail': 'Canvas returned a web page or an API response. The file may require sign-in.'}
+    try:
+        compile(source_bytes, filename, 'exec', dont_inherit=True)
+    except SyntaxError as exc:
+        return {'file': filename, 'status': 'Syntax error', 'detail': f'Line {exc.lineno or "unknown"}: {exc.msg}'}
+    except (OverflowError, RecursionError, ValueError):
+        return {'file': filename, 'status': 'Unavailable', 'detail': 'Python could not compile this file for a syntax check.'}
+    return {'file': filename, 'status': 'Parsed successfully', 'detail': ''}

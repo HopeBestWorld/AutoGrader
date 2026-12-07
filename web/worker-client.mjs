@@ -1,5 +1,5 @@
 /* Worker lifecycle and bounded infrastructure recovery; student errors are results. */
-const phaseLabels={loading_runtime:'loading Python',loading_packages:'loading packages',loading_application:'loading the app',preparing_files:'preparing files',running_code:'running submitted code',reviewing_submissions:'reviewing submissions',exporting_report:'creating the report'};
+const phaseLabels={loading_runtime:'loading Python',loading_packages:'loading packages',loading_application:'loading the app',preparing_files:'preparing files',running_code:'running submitted code',reviewing_submissions:'reviewing submissions',checking_canvas_links:'checking Canvas-linked Python syntax',exporting_report:'creating the report'};
 export const canRetryInterrupted=result=>result?.retryable===false?false:Boolean(result?.retryable)||/^(BROWSER (?:STARTUP |EXECUTION )?TIMEOUT|BROWSER RUNTIME BLOCKED)/.test(result?.status||'');
 
 export function prepareWorkerRequest({payload,inputs,studentArchives,bundle}) {
@@ -16,6 +16,101 @@ export function prepareWorkerRequest({payload,inputs,studentArchives,bundle}) {
 export function splitReviewResult(result) {
  const {_execution_archives,...report}=result;
  return {report,studentArchives:_execution_archives||null};
+}
+
+export function normalizeCanvasOrigin(address) {
+ if(!address.trim())return '';
+ try {
+  const url=new URL(address);
+  const canvasHost=url.hostname==='canvas.cornell.edu'||url.hostname.endsWith('.instructure.com');
+  if(url.protocol==='https:'&&canvasHost&&!url.username&&!url.password&&!url.port)return url.origin;
+ }catch{}
+ return null;
+}
+
+function syntaxRecord({file,status,detail}) {
+ return {file,status,detail};
+}
+
+export function syntaxReviewPayload(report) {
+ return {
+  archive_sha256:report.archive_sha256,
+  assignment_digest:report.assignment_digest,
+  browser_resources:report.browser_resources,
+  syntax_only:true,
+  linked_python_syntax_checked:true,
+  students:report.students.map(row=>({
+   student:row.student,
+   linked_python_syntax:(row.linked_python_syntax||[]).map(syntaxRecord),
+  })),
+ };
+}
+
+async function readLinkedSource(response,maxBytes) {
+ if(Number(response.headers.get('Content-Length'))>maxBytes)return null;
+ if(!response.body)return new Uint8Array();
+ const reader=response.body.getReader(),chunks=[];
+ let length=0;
+ try {
+  while(true) {
+   const {value,done}=await reader.read();
+   if(done)break;
+   length+=value.byteLength;
+   if(length>maxBytes)return null;
+   chunks.push(value);
+  }
+ }finally{reader.releaseLock();}
+ const source=new Uint8Array(length);
+ let offset=0;
+ for(const chunk of chunks){source.set(chunk,offset);offset+=chunk.byteLength;}
+ return source;
+}
+
+export async function checkBrowserCanvasLinks(links,{
+ origin,allowedDownload,parseSource,fetchFile=globalThis.fetch,maxBytes=20*1024**2,
+ timeoutMs=8000,batchTimeoutMs=45000,concurrency=4,timers=globalThis,
+}) {
+ const batch=new AbortController(),results=new Array(links.length);
+ const batchTimer=timers.setTimeout(()=>batch.abort(),batchTimeoutMs);
+ let next=0;
+ async function check(link) {
+  const unavailable=detail=>({file:link.file,status:'Unavailable',detail});
+  const batchLimit='The browser reached its time limit for checking Canvas links.';
+  if(batch.signal.aborted)return unavailable(batchLimit);
+  const download=new AbortController();
+  const abort=()=>download.abort();
+  batch.signal.addEventListener('abort',abort);
+  const timer=timers.setTimeout(abort,timeoutMs);
+  try {
+   if(!allowedDownload(origin,link.url))return unavailable('The Canvas download address is unsupported.');
+   const response=await fetchFile(link.url,{
+    mode:'cors',credentials:'omit',referrerPolicy:'no-referrer',cache:'no-store',signal:download.signal,
+   });
+   if(!response.ok)return unavailable(response.status
+    ? `Canvas download returned HTTP ${response.status}.`
+    : 'The browser could not read the Canvas download.');
+   if(!allowedDownload(origin,response.url||link.url))return unavailable('Canvas redirected to an unsupported file host.');
+   const source=await readLinkedSource(response,maxBytes);
+   if(source===null)return unavailable('The linked Python file exceeds the browser size limit.');
+   return syntaxRecord(parseSource(source,link.file,response.headers.get('Content-Type')||''));
+  }catch{
+   if(batch.signal.aborted)return unavailable(batchLimit);
+   if(download.signal.aborted)return unavailable('The Canvas download timed out.');
+   return unavailable('The browser could not read the Canvas download. Canvas access or browser cross-origin permissions may be required.');
+  }finally {
+   timers.clearTimeout(timer);batch.signal.removeEventListener('abort',abort);abort();
+  }
+ }
+ async function checkQueue() {
+  while(next<links.length) {
+   const index=next++,link=links[index];
+   results[index]={student:link.student,...await check(link)};
+  }
+ }
+ try {
+  await Promise.all(Array.from({length:Math.min(concurrency,links.length)},checkQueue));
+  return results;
+ }finally{timers.clearTimeout(batchTimer);}
 }
 
 export function planInterruptedRetries(execution) {
