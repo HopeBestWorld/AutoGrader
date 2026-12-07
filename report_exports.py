@@ -121,7 +121,7 @@ def overview_rows(report):
         run = summarize_student(student)
         row = {'Assignment': report.get('assignment', {}).get('title', 'Assignment'),
                'Exported at (UTC)': report.get('generated_at', 'Not recorded'),
-               'Student': student['student'], 'Runs?': run['answer'], 'Execution runtime':run['runtime'], 'Setup scope':run['setup_scope'], 'Setup adaptations':'; '.join(run['setup_adaptations']) or 'None', 'Test inputs': run['inputs'],
+               'Student': student['student'], 'Runs?': run['answer'], 'Python syntax': python_syntax_status(student), 'Execution runtime':run['runtime'], 'Setup scope':run['setup_scope'], 'Setup adaptations':'; '.join(run['setup_adaptations']) or 'None', 'Test inputs': run['inputs'],
                'Supplied files referenced': '; '.join(run['supplied_files']) or 'None matched',
                'Mocks substituted': '; '.join(run['mock_files']) or 'None',
                'Run reason': run['reason'], 'Run next step': run['next_step'], 'Completion': summary['status'],
@@ -164,37 +164,48 @@ def checklist_rows(report):
     return rows
 
 
+def python_syntax_status(student):
+    syntax = [script.get('syntax') for script in student.get('scripts', [])]
+    linked = {file['status'] for file in student.get('linked_python_syntax', [])}
+    if any(status and status.startswith('line ') for status in syntax):
+        return 'Syntax error'
+    if 'Syntax error' in linked:
+        return 'Syntax error in linked Python file'
+    if linked == {'Unavailable'} and not syntax:
+        return 'Linked Python unavailable'
+    if linked and ('Unavailable' in linked or any(status != 'OK' for status in syntax)):
+        return 'Syntax check incomplete'
+    if linked == {'Parsed successfully'}:
+        return 'Parsed successfully (linked Python)'
+    if syntax and all(status == 'OK' for status in syntax):
+        return 'Parsed successfully'
+    if student.get('scripts') == [] and not student.get('unmatched'):
+        return 'No Python source in ZIP'
+    return 'Syntax unverified'
+
+
 def compact_rows(report):
     """One combined row per student, with dynamic assignment-part columns."""
     report=prepare_report(report)
     result=[]
     for student in report['students']:
         run = student['run_summary']
-        syntax = [script.get('syntax') for script in student.get('scripts', [])]
-        linked_statuses = {file['status'] for file in student.get('linked_python_syntax', [])}
+        syntax_status = python_syntax_status(student)
         if run['category'] != 'not_run':
             code_status = run['answer']
             if run['category'] == 'ran' and run['setup_adaptations']:
                 code_status += ' (adapted setup)'
-        elif any(status and status.startswith('line ') for status in syntax):
-            code_status = 'Syntax error'
-        elif 'Syntax error' in linked_statuses:
-            code_status = 'Syntax error in linked Python file'
-        elif linked_statuses == {'Unavailable'} and not syntax:
-            code_status = 'Linked Python unavailable (run untested)'
-        elif linked_statuses and ('Unavailable' in linked_statuses or any(status != 'OK' for status in syntax)):
-            code_status = 'Syntax check incomplete (run untested)'
-        elif linked_statuses == {'Parsed successfully'}:
+        elif syntax_status in ('Syntax error', 'Syntax error in linked Python file'):
+            code_status = syntax_status
+        elif syntax_status == 'Parsed successfully (linked Python)':
             code_status = 'Parsed successfully (linked Python, run untested)'
-        elif syntax and all(status == 'OK' for status in syntax):
-            code_status = 'Parsed successfully (run untested)'
-        elif student.get('scripts') == [] and not student.get('unmatched'):
+        elif syntax_status == 'No Python source in ZIP':
             code_status = run['answer']
         else:
-            code_status = 'Syntax unverified (run untested)'
+            code_status = f'{syntax_status} (run untested)'
         parts = student['completion_summary']['parts']
         statuses = {part['id']: CSV_PART_SYMBOLS[part['category']] for part in parts}
-        row = {'Student': student['student'], 'Code status': code_status}
+        row = {'Student': student['student'], 'Code status': code_status, 'Python syntax': syntax_status}
         for index,requirement in enumerate(report.get('assignment',{}).get('requirements',[]),1):
             row[f'{index}. {requirement["title"]}']=statuses[requirement['id']]
         result.append(row)
@@ -327,11 +338,11 @@ def html_report(report):
     for key, label, meaning in LEGEND:
         metadata.append(f'<li><span class="badge {key}">{h(label)}</span> {h(meaning)}</li>')
     metadata.append('</ul><p class="small muted">This file includes results, criteria, evidence excerpts and summarized logs. Original submissions and attachments are not included. Share the original Canvas ZIP separately when the TA needs full source.</p></details>')
-    chunks.append('<section class="panel" id="overview"><h2 style="margin-top:0">Class overview</h2><p class="muted small">Each assignment part has its own column. Blue asks for review; amber flags a gap to inspect. Green and red part badges reflect recorded grader decisions.</p>')
+    chunks.append('<section class="panel" id="overview"><h2 style="margin-top:0">Class overview</h2><p class="muted small">Python syntax reports whether the source parsed. Run check reports whether the code was executed. Part badges show review decisions or candidate evidence.</p>')
     chunks.append('<div class="legend-row" aria-label="Part status key"><span class="badge complete">✓ Complete · reviewed</span><span class="badge incomplete">× Incomplete · reviewed</span><span class="badge candidate">? Review evidence</span><span class="badge missing">! Check a gap</span><span class="badge not_applicable">— Not applicable</span></div>')
     chunks.append('<div class="filters"><label>Find a student<input id="search" type="search" placeholder="Name, Canvas ID or file"></label><label>Run result<select id="run-filter"><option value="all">All run results</option><option value="ran">Finished tests</option><option value="test_error">Test errors</option><option value="unknown">Undetermined</option><option value="not_run">Not tested</option><option value="adapted">Setup adapted</option></select></label><label>Part review<select id="filter"><option value="all">All review statuses</option><option value="gaps">Flagged gaps / incomplete</option><option value="pending">Parts awaiting review</option><option value="incomplete">Marked incomplete</option><option value="complete">All applicable parts complete</option></select></label><label>Sort by<select id="sort"><option value="priority">Needs attention first</option><option value="name">Student name A–Z</option><option value="run">Run issues first</option><option value="review">Most parts to review</option></select></label></div>')
     chunks.append('<div class="table-meta"><span id="visible" role="status"></span><span>Totals above and CSV download include the whole class. <button id="clear-filters" type="button">Clear filters</button></span></div>')
-    chunks.append('<div class="scroll matrix-scroll" tabindex="0" role="region" aria-label="Class results with one column per assignment part"><table class="matrix"><caption>Part statuses are review decisions or evidence-search results, not accuracy scores. Click a badge to see its evidence and criteria.</caption><thead><tr><th scope="col">Student</th><th scope="col">Run check</th><th scope="col">Completion review</th>')
+    chunks.append('<div class="scroll matrix-scroll" tabindex="0" role="region" aria-label="Class results with one column per assignment part"><table class="matrix"><caption>Part statuses are review decisions or evidence-search results, not accuracy scores. Click a badge to see its evidence and criteria.</caption><thead><tr><th scope="col">Student</th><th scope="col">Run check</th><th scope="col">Python syntax</th><th scope="col">Completion review</th>')
     for number,requirement in enumerate(requirements,1):
         chunks.append(f'<th scope="col" class="part-col" title="{h(requirement.get("description", ""))}"><span class="part-number">Requirement {number}</span>{h(requirement["title"])}</th>')
     chunks.append('</tr></thead><tbody id="overview-body">')
@@ -342,7 +353,7 @@ def html_report(report):
         files=list(dict.fromkeys(e.get('file') for e in row.get('execution',[]) if e.get('file')))
         sublabel=('Canvas '+ident+' · ' if ident.isdigit() else '')+(', '.join(files) or 'No entrypoint run')
         state='incomplete' if summary['counts']['incomplete'] else 'candidate' if summary['awaiting_review'] else 'complete' if summary['counts']['complete'] else 'not_applicable'
-        chunks.append(f'<tr id="student-{index}-overview"><td><a class="student-name" href="#student-{index}">{h(display)}</a><span class="student-sub">{h(sublabel)}</span></td><td class="run-cell">{run_badge(run)}<span class="student-sub">{h(run["runtime"])}</span></td><td class="review-cell"><span class="badge {state}">{h(summary["status"])}</span><span class="student-sub">{summary["counts"]["complete"]} complete · {summary["counts"]["incomplete"]} incomplete<br>{len(summary["awaiting_review"])} awaiting review</span></td>')
+        chunks.append(f'<tr id="student-{index}-overview"><td><a class="student-name" href="#student-{index}">{h(display)}</a><span class="student-sub">{h(sublabel)}</span></td><td class="run-cell">{run_badge(run)}<span class="student-sub">{h(run["runtime"])}</span></td><td class="syntax-cell">{h(python_syntax_status(row))}</td><td class="review-cell"><span class="badge {state}">{h(summary["status"])}</span><span class="student-sub">{summary["counts"]["complete"]} complete · {summary["counts"]["incomplete"]} incomplete<br>{len(summary["awaiting_review"])} awaiting review</span></td>')
         lookup={part['id']:(n,part) for n,part in enumerate(summary['parts'])}
         for requirement in requirements:
             number,part=lookup[requirement['id']]
@@ -359,6 +370,12 @@ def html_report(report):
         search=' '.join([row['student']]+[str(e.get('file') or '') for e in row.get('execution',[])])
         chunks.append(f'<section class="student" id="student-{index}" data-name="{h(row["student"].lower())}" data-search="{h(search.lower())}" data-run="{h(run["category"])}" data-adapted="{"yes" if run["setup_adaptations"] else "no"}" data-priority="{priority}" data-runlevel="{runlevel}" data-reviewcount="{len(summary["awaiting_review"])}" {attrs}><div class="student-head"><div><h3>{h(row["student"])}</h3><p class="student-subtitle">{h(summary["status"])} · {len(summary["parts"])} assignment parts</p></div>{run_badge(run)}</div><div class="run-summary"><p><strong>Runs? {h(run["answer"])}</strong><br>Test inputs: {h(run["inputs"])}</p><p>{h(run["reason"])}</p><p><strong>Next step:</strong> {h(run["next_step"])}</p></div><p><strong>Completion: {h(summary["status"])}</strong></p>')
         chunks.append(f'<p><strong>Execution runtime:</strong> {h(run["runtime"])}<br><strong>Setup scope:</strong> {h(run["setup_scope"])}<br><strong>Supplied files referenced:</strong> {h("; ".join(run["supplied_files"]) or "None matched by the input inventory")}<br><strong>Mocks substituted:</strong> {h("; ".join(run["mock_files"]) or "None")}</p><p class="muted">Matched references describe files available to the test; they do not prove every file was read. Supplied documents can be used together with mock helpers or lexicons.</p>')
+        if linked := row.get('linked_python_syntax'):
+            chunks.append('<details class="part"><summary>Linked Python syntax results</summary><ul>')
+            for result in linked:
+                detail = f' — {h(result["detail"])}' if result['detail'] else ''
+                chunks.append(f'<li>{h(result["file"])} — {h(result["status"])}{detail}</li>')
+            chunks.append('</ul></details>')
         from execution_diagnostics import recovery_rows
         recovery=recovery_rows({'students':[row]})
         if recovery:

@@ -9,12 +9,13 @@ import zipfile
 
 import streamlit as st
 from execution_summary import summarize_student, summarize_batch, summarize_attempt, retryable_browser_result
-from report_exports import CSV_PART_KEY, handoff_files, handoff_zip, summarize_parts
+from report_exports import CSV_PART_KEY, handoff_files, handoff_zip, python_syntax_status, summarize_parts
 from execution_diagnostics import recovery_rows
 from native_followup import followup_plan, make_colab_notebook
 from browser_resources import resource_hashes
 from prerequisites import preflight_submission
 from mock_inputs import can_retry_with_mocks
+from linked_syntax_report import make_linked_syntax_report, read_linked_syntax_report
 from grader_core import (normalize_execution_results, native_execution_available, group_submissions, load_profile, profile_digest,
                          review_folder, run_entrypoint, safe_extract, serializable_report,
                          unpack_nested, validate_profile)
@@ -92,12 +93,16 @@ def main():
         return
 
     linked_check_requested = False
-    if native_execution:
-        linked_panel = st.expander('Canvas-linked Python files')
-        with linked_panel:
+    linked_syntax_upload = None
+    linked_panel = st.expander('Canvas-linked Python files')
+    with linked_panel:
+        if native_execution:
             st.caption('Check the Python syntax of files linked in Canvas text submissions.')
             canvas_url = st.text_input('Canvas assignment URL').strip()
             linked_check_requested = st.button('Check linked Python syntax', disabled=not canvas_url)
+        else:
+            st.caption('Check the links in the native app using this same original Canvas ZIP. Download linked syntax results there, then upload that JSON here.')
+            linked_syntax_upload = st.file_uploader('Import linked Python syntax results (optional)', type=['json'])
 
     browser_run_requested = st.button('Run submissions', type='primary') if not native_execution else False
     if not native_execution:
@@ -107,7 +112,9 @@ def main():
         st.info('Browser execution started. Results will return to this table automatically. Open browser execution diagnostics below for progress.')
 
     # Bind results and reviewer decisions to exact archive and requirements.
-    review_id = hashlib.sha256(archive.getvalue() + profile_digest(profile).encode()).hexdigest()
+    archive_bytes = archive.getvalue()
+    archive_sha256 = hashlib.sha256(archive_bytes).hexdigest()
+    review_id = hashlib.sha256(archive_bytes + profile_digest(profile).encode()).hexdigest()
     native_run_requested = native_execution and st.button(
         'Review and run submissions', type='primary', disabled=not consent,
         help='Enable execution in Execution settings. Detected entrypoints run with supplied inputs first, then with mocks if a supported resource is missing.',
@@ -118,7 +125,7 @@ def main():
             or browser_run_requested or ((native_run_requested or linked_check_requested) and needs_review)):
         try:
             with tempfile.TemporaryDirectory(prefix='grader-review-') as tmp:
-                groups = group_submissions(io.BytesIO(archive.getvalue()), Path(tmp))
+                groups = group_submissions(io.BytesIO(archive_bytes), Path(tmp))
                 rows = [review_folder(folder, profile, student) for student, folder in groups.items()]
                 for row in rows:
                     if row['unmatched']:
@@ -136,25 +143,45 @@ def main():
         st.info('Run static review for this archive and checklist. Changing either requires a new review.')
         return
     rows = state['rows']
+    linked_results = None
     if linked_check_requested:
         from canvas_link_syntax import check_canvas_link_syntax
 
         try:
             with st.spinner('Checking linked Python syntax…'):
-                linked_results = check_canvas_link_syntax(archive.getvalue(), canvas_url)
+                linked_results = check_canvas_link_syntax(archive_bytes, canvas_url)
         except (OSError, ValueError, RuntimeError):
             linked_panel.error('The linked Python check could not start. Check the Canvas assignment URL and try again.')
-        else:
+    if not native_execution:
+        linked_data = linked_syntax_upload.getvalue() if linked_syntax_upload else None
+        linked_digest = hashlib.sha256(linked_data).hexdigest() if linked_data is not None else None
+        if linked_digest != state.get('linked_syntax_import_digest'):
             for row in rows:
-                row['linked_python_syntax'] = linked_results.get(row['student'], [])
-            state['linked_python_syntax_checked'] = True
-    if native_execution and state.get('linked_python_syntax_checked'):
+                row.pop('linked_python_syntax', None)
+            state['linked_syntax_import_digest'] = linked_digest
+            state.pop('linked_python_syntax_checked', None)
+            state.pop('linked_syntax_import_error', None)
+            if linked_data is not None:
+                try:
+                    linked_results = read_linked_syntax_report(linked_data, archive_sha256, [row['student'] for row in rows])
+                except ValueError as exc:
+                    state['linked_syntax_import_error'] = str(exc)
+        if state.get('linked_syntax_import_error'):
+            linked_panel.warning(state['linked_syntax_import_error'])
+    if linked_results is not None:
+        for row in rows:
+            row['linked_python_syntax'] = linked_results.get(row['student'], [])
+        state['linked_python_syntax_checked'] = True
+    if state.get('linked_python_syntax_checked'):
         counts = Counter(result['status'] for row in rows for result in row['linked_python_syntax'])
         if counts:
             linked_panel.info(f"{counts['Parsed successfully']} parsed successfully · "
                               f"{counts['Syntax error']} with syntax errors · {counts['Unavailable']} unavailable.")
         else:
             linked_panel.info('No linked Python files were found in the Canvas text submissions.')
+        if native_execution:
+            linked_panel.download_button('Download linked syntax results', make_linked_syntax_report(archive_sha256, rows),
+                                         'linked-python-syntax.json', 'application/json')
 
     browser_resources=resource_hashes(shared.getvalue() if shared else None,resources.getvalue() if resources else None)
     if state.get('execution_source')=='browser' and state.get('browser_resources',resource_hashes())!=browser_resources:
@@ -170,8 +197,7 @@ def main():
         try:
             incoming = json.loads(browser_result_upload.getvalue())
             if not isinstance(incoming,dict):raise ValueError('Expected a report JSON object.')
-            expected_hash = hashlib.sha256(archive.getvalue()).hexdigest()
-            if incoming.get('archive_sha256') != expected_hash or incoming.get('assignment_digest') != profile_digest(profile):
+            if incoming.get('archive_sha256') != archive_sha256 or incoming.get('assignment_digest') != profile_digest(profile):
                 st.warning('Browser results belong to different submissions or checklist; run the current inputs again.')
             elif incoming.get('browser_resources',resource_hashes())!=browser_resources:
                 st.warning('Supporting ZIPs changed. Run submissions again to test the current course/student files; earlier results are retained in history.')
@@ -195,7 +221,7 @@ def main():
         try:
             incoming=json.loads(native_result_upload.getvalue())
             if not isinstance(incoming,dict):raise ValueError('Expected a native report JSON object.')
-            if incoming.get('archive_sha256')!=hashlib.sha256(archive.getvalue()).hexdigest() or incoming.get('assignment_digest')!=profile_digest(profile):
+            if incoming.get('archive_sha256')!=archive_sha256 or incoming.get('assignment_digest')!=profile_digest(profile):
                 raise ValueError('The native results belong to different submissions or a different checklist.')
             if not incoming.get('native_followup'):
                 raise ValueError('Choose submission-report.json from a native follow-up TA ZIP.')
@@ -422,7 +448,7 @@ def main():
         outcome=summarize_student(current)
         if run_filter!='All students' and outcome['category']!=categories[run_filter]: continue
         parts = summarize_parts(current)
-        display_rows.append({'Student':current['student'],'Runs?':outcome['answer'],'Runtime':outcome['runtime'],'Setup scope':outcome['setup_scope'],'Test inputs':outcome['inputs'],'Reason':outcome['reason'],'Next step':outcome['next_step'],
+        display_rows.append({'Student':current['student'],'Python syntax':python_syntax_status(current),'Runs?':outcome['answer'],'Runtime':outcome['runtime'],'Setup scope':outcome['setup_scope'],'Test inputs':outcome['inputs'],'Reason':outcome['reason'],'Next step':outcome['next_step'],
                              'Supplied files referenced':'; '.join(outcome['supplied_files']) or 'None matched', 'Mocks substituted':'; '.join(outcome['mock_files']) or 'None',
                              'Completion':parts['status'], 'Parts marked complete':'; '.join(parts['reviewed_complete']) or 'None marked',
                              'Parts marked incomplete':'; '.join(parts['reviewed_incomplete']) or 'None marked',
@@ -433,7 +459,7 @@ def main():
     summary.caption('Candidate evidence is not a completion score. A student is complete only after all applicable parts are reviewed. Run results remain independent of those decisions.')
     report = serializable_report(profile, rows)
     report['runtime_capabilities'] = {'native_execution': native_execution, 'edition': 'native' if native_execution else 'browser execution subset' if browser_results_applied else 'browser review', 'browser_execution':browser_results_applied}
-    report['archive_sha256'] = hashlib.sha256(archive.getvalue()).hexdigest()
+    report['archive_sha256'] = archive_sha256
     if browser_results_applied:report['browser_resources']=browser_resources
     if native_results_applied:
         report['native_followup']=state['native_followup']

@@ -109,6 +109,7 @@ with patch('canvas_link_syntax.check_canvas_link_syntax', side_effect=linked_syn
         self.assertEqual(row['execution'], [])
         self.assertTrue(any('1 with syntax errors' in message.value for message in at.info))
         self.assertTrue(any('Syntax status' in table.value.columns for table in at.dataframe))
+        self.assertTrue(any(b.proto.label == 'Download linked syntax results' for b in at.get('download_button')))
 
         next(s for s in at.selectbox if s.label == 'Completion decision').select('Complete').run()
         next(m for m in at.multiselect if m.label == 'Entrypoints for this student').set_value([]).run()
@@ -121,6 +122,66 @@ with patch('canvas_link_syntax.check_canvas_link_syntax', side_effect=linked_syn
         self.assertEqual(row['requirements'][0]['review'], 'Complete')
         self.assertEqual(row['selected_entrypoints'], [])
         self.assertEqual(row['execution'], [prior_attempt])
+
+    def test_pages_imports_linked_syntax_for_the_matching_zip(self):
+        script = UI.replace("    return Upload(buf.getvalue()) if label == 'Canvas submissions ZIP' else None", """    import hashlib
+    from linked_syntax_report import make_linked_syntax_report
+    archive_hash = hashlib.sha256(buf.getvalue()).hexdigest()
+    if label == 'Import linked Python syntax results (optional)':
+        status = st.session_state.get('linked_status')
+        if status:
+            linked = {'file': 'linked.py', 'status': status if status != 'mismatch' else 'Parsed successfully', 'detail': ''}
+            digest = '0' * 64 if status == 'mismatch' else archive_hash
+            return Upload(make_linked_syntax_report(digest, [{'student': 'demo_123', 'linked_python_syntax': [linked]}]))
+    if label == 'Browser execution results (automatic)' and st.session_state.get('browser_result'):
+        from grader_core import load_profile, profile_digest
+        profile = load_profile((app.ROOT / 'assignments/assignment-7.json').read_bytes(), 'a.json')
+        attempt = {'file': 'main.py', 'status': 'BROWSER EXECUTION ERROR', 'log': 'Existing browser result'}
+        report = {'archive_sha256': archive_hash, 'assignment_digest': profile_digest(profile),
+                  'students': [{'student': 'demo_123', 'execution': [attempt]}]}
+        return Upload(json.dumps(report).encode())
+    return Upload(buf.getvalue()) if label == 'Canvas submissions ZIP' else None""")
+        script = script.replace('app.main()', """import json
+from unittest.mock import patch
+original_download = st.download_button
+def capture_download(label, data, *args, **kwargs):
+    if label == 'Download TA handoff ZIP':
+        st.session_state['handoff'] = data
+    return original_download(label, data, *args, **kwargs)
+with patch('app.native_execution_available', return_value=False), patch('streamlit.download_button', side_effect=capture_download):
+    app.main()""")
+        at = AppTest.from_string(script).run(timeout=30)
+        at.session_state['linked_status'] = 'Parsed successfully'
+        next(b for b in at.button if b.label.startswith('Review submissions')).click().run(timeout=30)
+        self.assertFalse(at.exception)
+        with zipfile.ZipFile(io.BytesIO(at.session_state['handoff'])) as archive:
+            self.assertIn(b'linked.py,Parsed successfully', archive.read('linked-python-syntax.csv'))
+            self.assertIn(b'Parsed successfully (linked Python)', archive.read('class-results.csv'))
+            self.assertIn(b'Parsed successfully (linked Python)', archive.read('TA-report.html'))
+        self.assertTrue(any('Python syntax' in table.value.columns for table in at.dataframe))
+        self.assertEqual(at.session_state['report']['rows'][0]['execution'], [])
+
+        next(b for b in at.button if b.label == 'Run submissions').click().run(timeout=30)
+        self.assertEqual(at.session_state['report']['rows'][0]['linked_python_syntax'][0]['status'],
+                         'Parsed successfully')
+        next(s for s in at.selectbox if s.label == 'Completion decision').select('Complete').run()
+        at.session_state['browser_result'] = True
+        at.session_state['linked_status'] = 'Syntax error'
+        at.run()
+        self.assertFalse(at.exception)
+        row = at.session_state['report']['rows'][0]
+        self.assertEqual(row['linked_python_syntax'][0]['status'], 'Syntax error')
+        self.assertEqual(row['execution'][0]['log'], 'Existing browser result')
+        self.assertEqual(row['requirements'][0]['review'], 'Complete')
+
+        at.session_state['linked_status'] = 'mismatch'
+        at.run()
+        self.assertFalse(at.exception)
+        self.assertTrue(any('different submissions ZIP' in message.value for message in at.warning))
+        row = at.session_state['report']['rows'][0]
+        self.assertNotIn('linked_python_syntax', row)
+        self.assertEqual(row['execution'][0]['log'], 'Existing browser result')
+        self.assertEqual(row['requirements'][0]['review'], 'Complete')
 
     def test_review_and_run_from_fresh_upload(self):
         at = AppTest.from_string(UI).run(timeout=30)

@@ -38,7 +38,11 @@ class ReportExportTests(unittest.TestCase):
             {'file': 'main.py', 'status': 'Parsed successfully', 'detail': ''},
         ])
         self.assertEqual(compact_rows(report)[0]['Code status'], 'Parsed successfully (linked Python, run untested)')
+        self.assertEqual(compact_rows(report)[0]['Python syntax'], 'Parsed successfully (linked Python)')
         self.assertEqual(prepare_report(report)['execution_counts']['not_run'], 1)
+        soup = BeautifulSoup(html_report(report), 'html.parser')
+        self.assertEqual(soup.select_one('.syntax-cell').get_text(), 'Parsed successfully (linked Python)')
+        self.assertIn('Not tested', soup.select_one('.run-cell').get_text())
         row['linked_python_syntax'].append({'file': 'helper.py', 'status': 'Unavailable', 'detail': 'HTTP 403'})
         self.assertEqual(compact_rows(report)[0]['Code status'], 'Syntax check incomplete (run untested)')
         row['linked_python_syntax'][1].update(status='Syntax error', detail='Line 1: invalid syntax')
@@ -132,7 +136,7 @@ class ReportExportTests(unittest.TestCase):
         self.assertEqual(summary['check_first'], [])
         self.assertEqual(len(summary['awaiting_review']), 6)
         combined = compact_rows(report)[0]
-        self.assertEqual(list(combined.values())[2:], ['✅'] * 6)
+        self.assertEqual(list(combined.values())[3:], ['✅'] * 6)
         self.assertTrue(all(p['review'] == 'Needs review' for p in report['students'][0]['requirements']))
 
     def test_combined_csv_and_matrix_include_every_part_and_run_scope(self):
@@ -140,12 +144,12 @@ class ReportExportTests(unittest.TestCase):
         rows=compact_rows(report)
         self.assertEqual(len(rows),1)
         self.assertIn('with mocks', rows[0]['Code status'])
-        self.assertEqual(len(rows[0]), 8)
+        self.assertEqual(len(rows[0]), 9)
         self.assertEqual(rows[0]['1. Part 0: Analyze'], '✅')
         self.assertEqual(rows[0]['2. Part 1: Analyze'], '❌')
         self.assertEqual(rows[0]['5. Part 4: Analyze'], '✅')
         soup=BeautifulSoup(html_report(report),'html.parser')
-        self.assertEqual(len(soup.select('.matrix thead th')),9)
+        self.assertEqual(len(soup.select('.matrix thead th')),10)
         cells=soup.select('.matrix .part-cell')
         self.assertEqual(len(cells),6)
         self.assertEqual([cell.select_one('a')['class'][1] for cell in cells],['complete','incomplete','missing','partial','candidate','not_applicable'])
