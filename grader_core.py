@@ -24,6 +24,7 @@ MAX_BYTES = 2 * 1024**3
 MAX_MEMBERS = 10000
 MAX_TEXT = 2_000_000
 CANVAS = re.compile(r'^(.+?)(?:_LATE)?_(\d+)_(\d+)_(.+)$')
+CANVAS_TEXT_ENTRY = re.compile(r'(.+?)(?:_LATE)?_(\d+)_(text\.html)')
 STOPWORDS = set('the a an and or to of in for with your you is be as on at by this that from it use using part assignment should must include display results methods code provided notebook document text passages'.split())
 
 
@@ -81,6 +82,11 @@ def group_submissions(archive, root):
         match = CANVAS.match(source.name)
         if match:
             student, ident, _, original = match.groups()
+            key = f'{student}_{ident}'
+            relative = Path(original)
+        elif match := CANVAS_TEXT_ENTRY.fullmatch(source.name):
+            # Canvas omits the attachment ID for its text-entry HTML export.
+            student, ident, original = match.groups()
             key = f'{student}_{ident}'
             relative = Path(original)
         else:

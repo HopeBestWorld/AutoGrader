@@ -35,6 +35,14 @@ class ExecutionSummaryTests(unittest.TestCase):
     def test_counts_preserve_all_students(self):
         rows=[{'execution':[]},{'execution':[{'status':'BROWSER RUN SUCCEEDED'}]}, {'execution':[{'status':'BROWSER EXECUTION ERROR'}]}, {'execution':[{'status':'BLOCKED / UNSUPPORTED IN BROWSER'}]}]
         self.assertEqual(summarize_batch(rows),dict(ran=1,test_error=1,unknown=1,not_run=1))
+    def test_missing_source_retains_a_not_run_result(self):
+        for execution in ([], [{'status': 'NOT RUN — NO UNAMBIGUOUS ENTRYPOINT'}]):
+            summary = summarize_student({'scripts': [], 'execution': execution})
+            self.assertEqual(summary['category'], 'not_run')
+            self.assertEqual(summary['answer'], 'No runnable source in ZIP')
+            self.assertIn('original notebook', summary['next_step'])
+        self.assertEqual(summarize_student({'unmatched': True, 'scripts': []})['answer'], 'Not tested')
+        self.assertEqual(summarize_student({})['answer'], 'Not tested')
     def test_supplied_document_and_mock_helper_are_reported_separately(self):
         result={'status':'MOCK BROWSER RUN SUCCEEDED','mock_used':True,
                 'supplied_inputs':{'files':[{'file':'data/book.txt','original':'book.txt'}]},

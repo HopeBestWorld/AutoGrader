@@ -50,6 +50,9 @@ function updateRetryButton() {
 }
 function plainSummary(row){
  const attempts=row.execution.map(e=>e.outcome||{answer:e.status?.startsWith('NOT RUN')?'Not tested':'Unknown — runtime stopped',category:e.status?.startsWith('NOT RUN')?'not_run':'unknown',inputs:'See run details',reason:e.status||'No result',next_step:'Inspect this run’s log.'});
+ if(!row.unmatched && row.scripts.length===0 && attempts.every(a=>a.category==='not_run')){
+  return {answer:'No runnable source in ZIP',category:'not_run',inputs:'None',reason:'This submission contains no Python or Jupyter source file.',next_step:'Download the original notebook and its data files from the submission, then review the updated ZIP.'};
+ }
  if(!attempts.length)return {answer:'Not tested',category:'not_run',inputs:'None',reason:'No execution attempt yet.',next_step:'Select an entrypoint and run it.'};
  const priority={ran:0,not_run:1,unknown:2,test_error:3};
  const worst=attempts.reduce((a,b)=>priority[a.category]>=priority[b.category]?a:b);

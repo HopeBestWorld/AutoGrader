@@ -101,6 +101,16 @@ def summarize_attempt(result):
 
 def summarize_student(row):
     attempts=[summarize_attempt(e) for e in row.get('execution',[]) if isinstance(e,dict)]
+    if row.get('scripts') == [] and not row.get('unmatched') and all(
+        attempt['category'] == 'not_run' for attempt in attempts
+    ):
+        summary = summarize_attempt({})
+        summary.update(
+            answer='No runnable source in ZIP',
+            reason='This submission contains no Python or Jupyter source file.',
+            next_step='Download the original notebook and its data files from the submission, then review the updated ZIP.',
+        )
+        return summary
     if not attempts:
         return summarize_attempt({})
     if len(attempts)==1:

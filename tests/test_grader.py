@@ -60,6 +60,23 @@ class GraderTests(unittest.TestCase):
         row = review_folder(groups['UNMATCHED_REVIEW'], self.profile, 'UNMATCHED_REVIEW')
         self.assertTrue(row['unmatched'])
 
+    def test_canvas_text_entries_group_by_student_without_executing_html(self):
+        groups = group_submissions(archive({
+            'smith_12_34_main.py': 'print(1)',
+            'smith_LATE_12_text.html': '<p>Written answer</p>',
+            'jones_13_text.html': '<a href="https://example.invalid/notebook">Notebook</a>',
+            'other_14_report.html': '<p>Unknown attachment</p>',
+            'notes.html': '<p>Unmatched notes</p>',
+        }), self.root)
+        self.assertEqual(set(groups), {'smith_12', 'jones_13', 'UNMATCHED_REVIEW'})
+        self.assertEqual(sorted(path.name for path in groups['smith_12'].iterdir()), ['main.py', 'text.html'])
+        row = review_folder(groups['jones_13'], self.profile, 'jones_13')
+        self.assertFalse(row['unmatched'])
+        self.assertEqual(row['attachments'], ['text.html'])
+        self.assertEqual(row['entrypoints'], [])
+        self.assertEqual(row['execution'], [])
+        self.assertEqual(sorted(path.name for path in groups['UNMATCHED_REVIEW'].iterdir()), ['notes.html', 'other_14_report.html'])
+
     def test_pdf_style_sections_and_arbitrary_checklist(self):
         profile = profile_from_text('Assignment 99\nPart 1: Setup\nCreate a script.\nPart 2: Explain\nDiscuss your choices.')
         self.assertEqual(len(profile['requirements']), 2)

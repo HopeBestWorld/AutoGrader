@@ -179,6 +179,8 @@ def compact_rows(report):
             code_status = 'Syntax error'
         elif syntax and all(status == 'OK' for status in syntax):
             code_status = 'Parsed successfully (run untested)'
+        elif student.get('scripts') == [] and not student.get('unmatched'):
+            code_status = run['answer']
         else:
             code_status = 'Syntax unverified (run untested)'
         parts = student['completion_summary']['parts']
