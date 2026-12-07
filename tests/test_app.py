@@ -78,6 +78,50 @@ class AppTests(unittest.TestCase):
         self.assertEqual(result['returncode'], 0, result['log'])
         self.assertIn('UI_EXECUTION_OK', result['log'])
 
+    def test_linked_python_syntax_checks_keep_review_and_execution_separate(self):
+        script = UI.replace('class Upload(io.BytesIO):', """    z.writestr(zipfile.ZipInfo('demo_123_text.html'), '<p>Canvas link wrapper</p>')
+class Upload(io.BytesIO):""")
+        script = script.replace('app.main()', """from unittest.mock import patch
+def linked_syntax(archive_bytes, canvas_url):
+    assert canvas_url == 'https://canvas.example.test/courses/111/assignments/222'
+    with zipfile.ZipFile(io.BytesIO(archive_bytes)) as archive:
+        assert 'demo_123_text.html' in archive.namelist()
+    st.session_state['linked_checks'] = st.session_state.get('linked_checks', 0) + 1
+    return {'demo_123': [{'file': 'linked.py', 'status': 'Syntax error', 'detail': 'line 2: invalid syntax'}]}
+with patch('canvas_link_syntax.check_canvas_link_syntax', side_effect=linked_syntax):
+    app.main()""")
+        at = AppTest.from_string(script).run(timeout=30)
+        self.assertFalse(at.exception)
+
+        def check_button():
+            return next(b for b in at.button if b.label == 'Check linked Python syntax')
+
+        self.assertTrue(check_button().disabled)
+        next(t for t in at.text_input if t.label == 'Canvas assignment URL').set_value(
+            'https://canvas.example.test/courses/111/assignments/222').run()
+        self.assertNotIn('linked_checks', at.session_state)
+        check_button().click().run(timeout=30)
+        self.assertFalse(at.exception)
+        self.assertEqual(at.session_state['linked_checks'], 1)
+        row = at.session_state['report']['rows'][0]
+        self.assertEqual(row['linked_python_syntax'][0]['status'], 'Syntax error')
+        self.assertEqual(row['entrypoints'], ['main.py'])
+        self.assertEqual(row['execution'], [])
+        self.assertTrue(any('1 with syntax errors' in message.value for message in at.info))
+        self.assertTrue(any('Syntax status' in table.value.columns for table in at.dataframe))
+
+        next(s for s in at.selectbox if s.label == 'Completion decision').select('Complete').run()
+        next(m for m in at.multiselect if m.label == 'Entrypoints for this student').set_value([]).run()
+        prior_attempt = {'file': 'main.py', 'status': 'BROWSER EXECUTION ERROR', 'log': 'Prior attempt'}
+        at.session_state['report']['rows'][0]['execution'] = [prior_attempt]
+        check_button().click().run(timeout=30)
+        self.assertFalse(at.exception)
+        self.assertEqual(at.session_state['linked_checks'], 2)
+        row = at.session_state['report']['rows'][0]
+        self.assertEqual(row['requirements'][0]['review'], 'Complete')
+        self.assertEqual(row['selected_entrypoints'], [])
+        self.assertEqual(row['execution'], [prior_attempt])
+
     def test_review_and_run_from_fresh_upload(self):
         at = AppTest.from_string(UI).run(timeout=30)
         self.assertTrue(next(b for b in at.button if b.label == 'Review and run submissions').disabled)
@@ -157,7 +201,7 @@ class AppTests(unittest.TestCase):
         self.assertTrue(any('new review' in i.value for i in at.info))
 
     def test_ta_exports_reflect_latest_decisions_and_include_filtered_out_students(self):
-        script = UI.replace("class Upload(io.BytesIO):", "    z.writestr('other_124_457_main.py', 'print(2)')\nclass Upload(io.BytesIO):")
+        script = UI.replace("class Upload(io.BytesIO):", "    z.writestr(zipfile.ZipInfo('other_124_457_main.py'), 'print(2)')\nclass Upload(io.BytesIO):")
         script = script.replace('import app\napp.main()', '''
 original_download = st.download_button
 st.session_state['downloads'] = {}

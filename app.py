@@ -1,4 +1,5 @@
 """Reusable assignment execution and completion review UI."""
+from collections import Counter
 import hashlib
 import io
 import json
@@ -90,6 +91,14 @@ def main():
         st.info('Choose an assignment checklist and upload a Canvas submissions ZIP to begin. Static review does not execute code.')
         return
 
+    linked_check_requested = False
+    if native_execution:
+        linked_panel = st.expander('Canvas-linked Python files')
+        with linked_panel:
+            st.caption('Check the Python syntax of files linked in Canvas text submissions.')
+            canvas_url = st.text_input('Canvas assignment URL').strip()
+            linked_check_requested = st.button('Check linked Python syntax', disabled=not canvas_url)
+
     browser_run_requested = st.button('Run submissions', type='primary') if not native_execution else False
     if not native_execution:
         st.caption('Attempts detected entrypoints with supplied files first. If a supported input is missing, it retries with mocks and labels the result.')
@@ -106,7 +115,7 @@ def main():
     state = st.session_state.get('report')
     needs_review = not state or state['id'] != review_id
     if (st.button('Review submissions (no code execution)')
-            or browser_run_requested or (native_run_requested and needs_review)):
+            or browser_run_requested or ((native_run_requested or linked_check_requested) and needs_review)):
         try:
             with tempfile.TemporaryDirectory(prefix='grader-review-') as tmp:
                 groups = group_submissions(io.BytesIO(archive.getvalue()), Path(tmp))
@@ -127,6 +136,26 @@ def main():
         st.info('Run static review for this archive and checklist. Changing either requires a new review.')
         return
     rows = state['rows']
+    if linked_check_requested:
+        from canvas_link_syntax import check_canvas_link_syntax
+
+        try:
+            with st.spinner('Checking linked Python syntax…'):
+                linked_results = check_canvas_link_syntax(archive.getvalue(), canvas_url)
+        except (OSError, ValueError, RuntimeError):
+            linked_panel.error('The linked Python check could not start. Check the Canvas assignment URL and try again.')
+        else:
+            for row in rows:
+                row['linked_python_syntax'] = linked_results.get(row['student'], [])
+            state['linked_python_syntax_checked'] = True
+    if native_execution and state.get('linked_python_syntax_checked'):
+        counts = Counter(result['status'] for row in rows for result in row['linked_python_syntax'])
+        if counts:
+            linked_panel.info(f"{counts['Parsed successfully']} parsed successfully · "
+                              f"{counts['Syntax error']} with syntax errors · {counts['Unavailable']} unavailable.")
+        else:
+            linked_panel.info('No linked Python files were found in the Canvas text submissions.')
+
     browser_resources=resource_hashes(shared.getvalue() if shared else None,resources.getvalue() if resources else None)
     if state.get('execution_source')=='browser' and state.get('browser_resources',resource_hashes())!=browser_resources:
         for current in rows:
@@ -302,6 +331,10 @@ def main():
     row['selected_entrypoints'] = st.multiselect('Entrypoints for this student', options, default=row['selected_entrypoints'], key=f'entry-{review_id}-{student}')
     st.caption('Marimo and Jupyter notebooks are selected by default. When several plain Python files exist, select the main script; helper modules are not automatically run.')
     st.dataframe(row['scripts'], hide_index=True)
+    if linked_results := row.get('linked_python_syntax'):
+        with st.expander('Linked Python syntax results', expanded=True):
+            st.dataframe([{'File': result['file'], 'Syntax status': result['status'], 'Details': result['detail']}
+                          for result in linked_results], hide_index=True)
     st.write('Attachments:', row['attachments'])
     if row['word_counts']:
         st.dataframe(row['word_counts'], hide_index=True)

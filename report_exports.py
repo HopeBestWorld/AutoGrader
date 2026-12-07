@@ -171,12 +171,21 @@ def compact_rows(report):
     for student in report['students']:
         run = student['run_summary']
         syntax = [script.get('syntax') for script in student.get('scripts', [])]
+        linked_statuses = {file['status'] for file in student.get('linked_python_syntax', [])}
         if run['category'] != 'not_run':
             code_status = run['answer']
             if run['category'] == 'ran' and run['setup_adaptations']:
                 code_status += ' (adapted setup)'
         elif any(status and status.startswith('line ') for status in syntax):
             code_status = 'Syntax error'
+        elif 'Syntax error' in linked_statuses:
+            code_status = 'Syntax error in linked Python file'
+        elif linked_statuses == {'Unavailable'} and not syntax:
+            code_status = 'Linked Python unavailable (run untested)'
+        elif linked_statuses and ('Unavailable' in linked_statuses or any(status != 'OK' for status in syntax)):
+            code_status = 'Syntax check incomplete (run untested)'
+        elif linked_statuses == {'Parsed successfully'}:
+            code_status = 'Parsed successfully (linked Python, run untested)'
         elif syntax and all(status == 'OK' for status in syntax):
             code_status = 'Parsed successfully (run untested)'
         elif student.get('scripts') == [] and not student.get('unmatched'):
@@ -434,6 +443,12 @@ App: https://hopebestworld.github.io/AutoGrader/
             'class-results.csv':csv_bytes(compact_rows(report)),
             'student-overview.csv': csv_bytes(overview_rows(report)), 'part-checklist.csv': csv_bytes(checklist_rows(report)),
             'submission-report.json': json.dumps(report, ensure_ascii=False, indent=2).encode('utf-8')}
+    linked_syntax = [
+        {'Student': row['student'], 'File': result['file'], 'Syntax': result['status'], 'Detail': result['detail']}
+        for row in report['students'] for result in row.get('linked_python_syntax', [])
+    ]
+    if linked_syntax:
+        files['linked-python-syntax.csv'] = csv_bytes(linked_syntax)
     if recovery:files['execution-next-steps.csv']=csv_bytes(recovery)
     return files
 

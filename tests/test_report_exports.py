@@ -31,6 +31,20 @@ def fixture():
 
 
 class ReportExportTests(unittest.TestCase):
+    def test_linked_python_syntax_has_a_class_status_and_per_file_diagnostics(self):
+        report = fixture()
+        row = report['students'][0]
+        row.update(execution=[], scripts=[], linked_python_syntax=[
+            {'file': 'main.py', 'status': 'Parsed successfully', 'detail': ''},
+        ])
+        self.assertEqual(compact_rows(report)[0]['Code status'], 'Parsed successfully (linked Python, run untested)')
+        self.assertEqual(prepare_report(report)['execution_counts']['not_run'], 1)
+        row['linked_python_syntax'].append({'file': 'helper.py', 'status': 'Unavailable', 'detail': 'HTTP 403'})
+        self.assertEqual(compact_rows(report)[0]['Code status'], 'Syntax check incomplete (run untested)')
+        row['linked_python_syntax'][1].update(status='Syntax error', detail='Line 1: invalid syntax')
+        linked_csv = handoff_files(report)['linked-python-syntax.csv'].decode('utf-8-sig')
+        self.assertIn('student_123,helper.py,Syntax error,Line 1: invalid syntax', linked_csv)
+
     def test_parts_prioritize_reviewed_decisions_and_never_promote_evidence(self):
         report = fixture()
         summary = summarize_parts(report['students'][0])
