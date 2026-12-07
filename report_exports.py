@@ -166,17 +166,23 @@ def checklist_rows(report):
 
 def python_syntax_status(student):
     syntax = [script.get('syntax') for script in student.get('scripts', [])]
-    linked = {file['status'] for file in student.get('linked_python_syntax', [])}
+    linked_files = student.get('linked_python_syntax', [])
+    linked = {file['status'] for file in linked_files}
     if any(status and status.startswith('line ') for status in syntax):
         return 'Syntax error'
     if 'Syntax error' in linked:
         return 'Syntax error in linked Python file'
+    discovered = len(student.get('canvas_python_files', []))
+    if linked and len(linked_files) < discovered:
+        return 'Syntax check incomplete'
     if linked == {'Unavailable'} and not syntax:
         return 'Linked Python unavailable'
     if linked and ('Unavailable' in linked or any(status != 'OK' for status in syntax)):
         return 'Syntax check incomplete'
     if linked == {'Parsed successfully'}:
         return 'Parsed successfully (linked Python)'
+    if discovered:
+        return 'Linked Python awaiting check'
     if syntax and all(status == 'OK' for status in syntax):
         return 'Parsed successfully'
     if student.get('scripts') == [] and not student.get('unmatched'):
@@ -375,6 +381,11 @@ def html_report(report):
             for result in linked:
                 detail = f' — {h(result["detail"])}' if result['detail'] else ''
                 chunks.append(f'<li>{h(result["file"])} — {h(result["status"])}{detail}</li>')
+            chunks.append('</ul></details>')
+        elif linked_files := row.get('canvas_python_files'):
+            chunks.append('<details class="part"><summary>Linked Python files awaiting syntax checks</summary><ul>')
+            for filename in linked_files:
+                chunks.append(f'<li>{h(filename)}</li>')
             chunks.append('</ul></details>')
         from execution_diagnostics import recovery_rows
         recovery=recovery_rows({'students':[row]})

@@ -1,17 +1,23 @@
 /* One student per fresh worker. Progress separates runtime loading from execution. */
 importScripts('https://cdn.jsdelivr.net/pyodide/v0.28.3/full/pyodide.js');
 async function checkCanvasSyntax(py,origin,result) {
- const clientURL=new URL('./worker-client.mjs',self.location.href);
- clientURL.search=self.location.search;
- const {checkBrowserCanvasLinks}=await import(clientURL);
  const targets=JSON.parse(py.runPython(`
 from canvas_link_sources import allowed_canvas_download, list_python_links, parse_linked_source, MAX_PYTHON_BYTES
 
 def parse_browser_source(source, filename, content_type):
     return json.dumps(parse_linked_source(bytes(source.to_py()), filename, content_type))
 
-json.dumps(list_python_links(execution_bytes, job["canvas_origin"]))
+json.dumps(list_python_links(execution_bytes, job.get("canvas_origin") or None))
 `));
+ const students=new Map(result.students.map(row=>[row.student,row]));
+ for(const row of result.students)row.canvas_python_files=[];
+ for(const {student,file} of targets)students.get(student)?.canvas_python_files.push(file);
+ result.canvas_python_inventory_checked=true;
+ if(!origin)return;
+ if(!targets.length){result.linked_python_syntax_checked=true;return;}
+ const clientURL=new URL('./worker-client.mjs',self.location.href);
+ clientURL.search=self.location.search;
+ const {checkBrowserCanvasLinks}=await import(clientURL);
  const parse=py.globals.get('parse_browser_source'),allowedDownload=py.globals.get('allowed_canvas_download');
  let checked;
  try {
@@ -20,7 +26,6 @@ json.dumps(list_python_links(execution_bytes, job["canvas_origin"]))
    parseSource:(source,name,contentType)=>JSON.parse(parse(source,name,contentType)),
   });
  }finally{parse.destroy();allowedDownload.destroy();}
- const students=new Map(result.students.map(row=>[row.student,row]));
  for(const {student,file,status,detail} of checked) {
   const row=students.get(student);
   if(row)(row.linked_python_syntax??=[]).push({file,status,detail});
@@ -124,7 +129,7 @@ else:
 json.dumps(result)
 `);
   const result=JSON.parse(text);
-  if(data.mode==='review'&&data.canvas_origin) {
+  if(data.mode==='review') {
    phase('checking_canvas_links');
    try{await checkCanvasSyntax(py,data.canvas_origin,result);}
    catch{result.linked_python_syntax_error=true;}

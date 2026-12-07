@@ -31,6 +31,15 @@ def fixture():
 
 
 class ReportExportTests(unittest.TestCase):
+    def test_detected_canvas_links_remain_pending_until_there_are_syntax_results(self):
+        report = fixture()
+        row = report['students'][0]
+        row.update(execution=[], scripts=[], canvas_python_files=['main.py', 'helper.py'])
+        self.assertEqual(compact_rows(report)[0]['Python syntax'], 'Linked Python awaiting check')
+        self.assertIn('Linked Python files awaiting syntax checks', html_report(report).decode())
+        row['linked_python_syntax'] = [{'file': 'main.py', 'status': 'Parsed successfully', 'detail': ''}]
+        self.assertEqual(compact_rows(report)[0]['Python syntax'], 'Syntax check incomplete')
+
     def test_linked_python_syntax_has_a_class_status_and_per_file_diagnostics(self):
         report = fixture()
         row = report['students'][0]

@@ -10,6 +10,7 @@ from urllib.request import Request
 from zipfile import ZipFile
 
 from canvas_link_syntax import CanvasFileRedirects, check_canvas_link_syntax
+from canvas_link_sources import list_python_links
 
 
 def anchor(owner, file_id, name, origin=''):
@@ -17,6 +18,21 @@ def anchor(owner, file_id, name, origin=''):
 
 
 class CanvasLinkSyntaxTests(unittest.TestCase):
+    def test_discovers_names_without_a_canvas_address_or_private_urls(self):
+        archive = BytesIO()
+        original_link = anchor(12, 1, 'relative.py')
+        absolute_link = anchor(12, 2, 'absolute.py', 'https://canvas.cornell.edu')
+        unsigned_link = '<a title="unsigned.py" href="/users/12/files/3">File</a>'
+        with ZipFile(archive, 'w') as bundle:
+            bundle.writestr('student_12_text.html', original_link * 2 + absolute_link + unsigned_link)
+        targets = list_python_links(archive.getvalue())
+        self.assertEqual(targets, [{'student': 'student_12', 'file': name}
+                                  for name in ('relative.py', 'absolute.py', 'unsigned.py')])
+        self.assertNotIn('fixture-secret', json.dumps(targets))
+        configured = list_python_links(archive.getvalue(), 'https://course.instructure.com')
+        self.assertEqual([target['file'] for target in configured], ['relative.py', 'unsigned.py'])
+        self.assertEqual(configured[1]['url'], 'https://course.instructure.com/files/3/download')
+
     def test_checks_canvas_links_by_student_without_running_or_exposing_source(self):
         archive = BytesIO()
         with ZipFile(archive, 'w') as bundle:

@@ -85,7 +85,11 @@ uv run --frozen streamlit run app.py --server.headless=true --browser.gatherUsag
 
 For checkouts outside this cloud environment, change the working directory and cache paths as needed. Dependencies include PDF extraction, Jupyter execution, `pronouncing`, the English spaCy model, and optional readability libraries used by the supplied submissions. Instructor course files are separate from Python dependencies. The older Assignment 5 tool remains in `assignment5-checker/` with its own environment.
 
-For Canvas text submissions that link to Python files, save the HTTPS Canvas course or assignment address once. In the native app, use **Canvas-linked Python files**. On GitHub Pages, use **Save Canvas address** in the browser diagnostics panel. Then upload the original Canvas ZIP and use the usual review or run button. AutoGrader can follow file links with download verifiers on Cornell Canvas and `*.instructure.com`. The **Python syntax** column in CSV and HTML reports indicates which files parsed, had a syntax error, or were unavailable. Linked files are checked for syntax without running their code.
+For Canvas text submissions that link to Python files, save the HTTPS Canvas course or assignment address once. In the native app, use **Canvas-linked Python files**. On GitHub Pages, use **Save Canvas address** beside **Canvas submissions ZIP** in the Streamlit app. Then upload the original Canvas ZIP and use the usual review or run button. AutoGrader can follow file links with download verifiers on Cornell Canvas and `*.instructure.com`. The **Python syntax** column in CSV and HTML reports indicates which files parsed, had a syntax error, or were unavailable. Linked files are checked for syntax without running their code.
+
+If a review finds linked Python files before you set the Canvas address, they appear as awaiting a syntax check. Set the address to resume the check on the current ZIP.
+
+The results heading shows **Submission results in progress** while AutoGrader checks the current submission batch. Download the report after the heading returns to **Submission results**.
 
 GitHub Pages checks links in the browser. Canvas and its file host must allow the browser to read the downloads. If the browser blocks a download, the local app can check the same ZIP. The optional linked-syntax JSON transfer is available for bringing those results into a Pages report. If Canvas requires sign-in or a link has expired, download the original files from Canvas and include them in the ZIP.
 

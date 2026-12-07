@@ -58,26 +58,35 @@ class CanvasPythonLinks(HTMLParser):
             return
         fields = dict(attrs)
         name = fields.get('title') or ''
-        if not name.lower().endswith('.py') or re.search(r'[/\\:\x00-\x1f]', name):
+        if not name.lower().endswith('.py') or len(name) > 1024 or re.search(r'[/\\:\x00-\x1f]', name):
             return
         try:
             url = urlsplit(fields.get('href') or '')
         except ValueError:
             return
-        if (url.scheme or url.netloc) and f'{url.scheme}://{url.netloc}' != self.origin:
-            return
+        if url.scheme or url.netloc:
+            try:
+                link_origin = canvas_origin(url.geturl())
+            except ValueError:
+                return
+            if self.origin and link_origin != self.origin:
+                return
         file_link = FILE_LINK.fullmatch(url.path)
         verifiers = parse_qs(url.query).get('verifier', [])
-        if not file_link or file_link[1] != self.student_id or len(verifiers) != 1:
+        if not file_link or file_link[1] != self.student_id or len(verifiers) > 1:
             return
         file_id = file_link[2]
-        query = urlencode({'verifier': verifiers[0]})
-        self.files.setdefault(file_id, (name, f'{self.origin}/files/{file_id}/download?{query}'))
+        target = {'file': name}
+        if self.origin:
+            target['url'] = f'{self.origin}/files/{file_id}/download'
+            if verifiers:
+                target['url'] += '?' + urlencode({'verifier': verifiers[0]})
+        self.files.setdefault(file_id, target)
 
 
-def list_python_links(archive_bytes, origin):
-    """Return private download targets for this archive. Do not include them in a report."""
-    origin = canvas_origin(origin)
+def list_python_links(archive_bytes, origin=None):
+    """Discover linked files, adding private download URLs only with a configured origin."""
+    origin = canvas_origin(origin) if origin else None
     targets = {}
     with ZipFile(BytesIO(archive_bytes)) as archive:
         members = archive.infolist()
@@ -95,9 +104,9 @@ def list_python_links(archive_bytes, origin):
                 parser = CanvasPythonLinks(origin, student_id)
                 parser.feed(archive.read(member).decode('utf-8', errors='replace'))
                 parser.close()
-                for file_id, (name, url) in parser.files.items():
+                for file_id, target in parser.files.items():
                     key = f'{student}_{student_id}'
-                    targets.setdefault((key, file_id), {'student': key, 'file': name, 'url': url})
+                    targets.setdefault((key, file_id), {'student': key, **target})
     return list(targets.values())
 
 

@@ -10,9 +10,6 @@ panel.innerHTML=`<h2>Check submissions — free browser execution</h2>
 <label>Student-specific files ZIP (optional) <input id="run-resources" type="file" accept=".zip"></label>
 <label>Assignment instructions <input id="run-instructions" type="file" accept=".pdf,.txt,.md,.json"></label>
 <label>Fallback checklist <select id="run-preset"><option value="7">Assignment 7</option><option value="8">Assignment 8</option></select></label>
-<label>Canvas course or assignment address <input id="run-canvas-origin" type="url" autocomplete="off" placeholder="https://canvas.cornell.edu"></label>
-<button id="run-save-canvas-origin" type="button">Save Canvas address</button>
-<p id="run-canvas-setting" role="status">Save the address once for syntax checks on Python files linked from Canvas ZIPs.</p>
 <label><input id="run-mock" type="checkbox" checked>Retry with mocks if a supported input is missing (original inputs unverified)</label>
 <label><input id="run-model-mock" type="checkbox" checked>Use the supported model-API test double when needed (synthetic replies, no real AI; model behavior unverified)</label>
 <label>Synthetic corpus word target <input id="run-mock-words" type="number" min="100" max="200000" value="30000"> (increase for hard-coded passage indices; does not recreate the original text)</label>
@@ -21,26 +18,95 @@ panel.innerHTML=`<h2>Check submissions — free browser execution</h2>
 <p>Only upload code you are authorized to test. Browser workers are isolated from the review app but code can access the network. Mock or browser success does not verify original-data/native behavior or assignment completion.</p>
 <button id="run-review">1. Extract parts and review ZIP</button> <button id="run-code" disabled>2. Run detected entrypoints</button> <button id="run-retry" disabled>Retry interrupted runs</button> <button id="run-handoff" disabled>Download TA handoff ZIP</button> <button id="run-download" disabled>Download combined report</button>
 <p>The TA handoff ZIP includes an offline readable report and per-part spreadsheets. Use the main Streamlit downloads to include completion decisions you recorded there.</p>
-<p id="run-status" role="status" aria-live="polite"></p><div id="run-results"></div>`;
-let report=null, inputs=null, studentArchives=null, activeReview=false, activeExecution=false, inputVersion=0;
+<p id="run-status" role="status" aria-live="polite"></p>
+<h3 id="advanced-submission-results-heading" hidden><span class="submission-results-ready">Submission results</span><span class="submission-results-progress">Submission results in progress</span></h3>
+<div id="run-results"></div>`;
+let report=null, inputs=null, studentArchives=null, activeReview=false, activeExecution=false, importingReport=false, inputVersion=0;
+let pendingCanvasFile=null,handlingAction=false;
 const canvasOriginKey='autograder-canvas-origin';
-let canvasOrigin='';
+let canvasOrigin='',canvasSettingMessage='';
 try{canvasOrigin=normalizeCanvasOrigin(localStorage.getItem(canvasOriginKey)||'')||'';}catch{}
-const canvasOriginInput=document.getElementById('run-canvas-origin'),canvasSetting=document.getElementById('run-canvas-setting');
-canvasOriginInput.value=canvasOrigin;
-if(canvasOrigin)canvasSetting.textContent='Using the saved Canvas address '+canvasOrigin+'.';
-document.getElementById('run-save-canvas-origin').onclick=()=>{
- const origin=normalizeCanvasOrigin(canvasOriginInput.value);
- if(origin===null){canvasSetting.textContent='Enter an HTTPS Canvas course or assignment address.';return;}
- if(origin!==canvasOrigin)inputVersion++;
- canvasOrigin=origin;canvasOriginInput.value=origin;
- try {
-  if(origin)localStorage.setItem(canvasOriginKey,origin);else localStorage.removeItem(canvasOriginKey);
-  canvasSetting.textContent=origin?'Saved '+origin+' as the Canvas address.':'Canvas address cleared.';
- }catch{
-  canvasSetting.textContent=origin?'Canvas address set for this tab. Browser storage is unavailable.':'Canvas address cleared for this tab.';
+const canvasSetup=()=>document.querySelector('#root .st-key-browser-canvas-setup');
+const canvasOriginInput=()=>canvasSetup()?.querySelector('[data-testid="stTextInput"] input, input[aria-label="Canvas address"]')||
+ document.querySelector('#root input[aria-label="Canvas address"]');
+function pendingCanvasLinks() {
+ return Number(document.querySelector('#root #canvas-links-pending')?.dataset.count)||0;
+}
+function submissionResultsBusy() {
+ return activeReview||activeExecution||importingReport||handlingAction||Boolean(
+  canvasOrigin&&pendingCanvasFile&&document.getElementById('run-zip').files[0]===pendingCanvasFile&&pendingCanvasLinks()
+ );
+}
+function syncSubmissionResultsHeading() {
+ const busy=submissionResultsBusy();
+ document.body.classList.toggle('submission-results-busy',busy);
+ document.getElementById('advanced-submission-results-heading').hidden=!report&&!busy;
+}
+function resumeCanvasReview() {
+ if(!pendingCanvasFile)return;
+ if(document.getElementById('run-zip').files[0]!==pendingCanvasFile){pendingCanvasFile=null;return;}
+ if(!canvasOrigin||activeReview||activeExecution||importingReport||handlingAction||!pendingCanvasLinks())return;
+ const button=Array.from(document.querySelectorAll('#root button')).find(item=>item.textContent.trim()==='Review submissions (no code execution)');
+ if(!button||button.disabled)return;
+ pendingCanvasFile=null;
+ button.click();
+}
+function showSavedCanvasOrigin() {
+ const setting=document.querySelector('#root #run-canvas-setting');
+ if(!setting)return;
+ const pending=pendingCanvasLinks();
+ const editing=canvasOriginInput()?.value.trim();
+ const saved=canvasOrigin?'Using the saved Canvas address '+canvasOrigin+'.':pending
+  ? `Save the Canvas address to check the syntax of ${pending} linked Python ${pending===1?'file':'files'}.`
+  : 'Save the address once to check Python files linked from Canvas ZIPs.';
+ const message=canvasSettingMessage||(editing&&normalizeCanvasOrigin(editing)!==canvasOrigin
+  ? 'Save this change to use it for linked Python syntax checks. '+(canvasOrigin?saved:'')
+  : saved);
+ if(setting.textContent!==message)setting.textContent=message;
+}
+showSavedCanvasOrigin();
+function saveCanvasOrigin(input) {
+ const origin=normalizeCanvasOrigin(input.value);
+ canvasSettingMessage='';
+ if(!origin){
+  if(origin===null||!canvasOrigin)canvasSettingMessage='Enter an HTTPS Canvas course or assignment address.';
+  showSavedCanvasOrigin();
+  return;
  }
-};
+ const changed=origin!==canvasOrigin;
+ const busy=activeReview||activeExecution||importingReport||handlingAction;
+ if(changed&&!(activeReview&&!canvasOrigin))inputVersion++;
+ if((!busy&&pendingCanvasLinks()>0)||(busy&&changed))pendingCanvasFile=document.getElementById('run-zip').files[0]||null;
+ canvasOrigin=origin;
+ if(input.value!==origin){
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,origin);
+  input.dispatchEvent(new Event('input',{bubbles:true}));
+ }
+ try {
+  localStorage.setItem(canvasOriginKey,origin);
+  canvasSettingMessage='Saved '+origin+' as the Canvas address.';
+ }catch{
+  canvasSettingMessage='Using '+origin+' for this tab. Browser storage is unavailable.';
+ }
+ showSavedCanvasOrigin();
+ resumeCanvasReview();
+ syncSubmissionResultsHeading();
+}
+document.addEventListener('input',event=>{
+ if(event.target!==canvasOriginInput())return;
+ canvasSettingMessage='';
+ showSavedCanvasOrigin();
+},true);
+document.addEventListener('keydown',event=>{
+ if(event.key!=='Enter'||event.isComposing||event.target!==canvasOriginInput())return;
+ event.preventDefault();event.stopImmediatePropagation();
+ saveCanvasOrigin(event.target);
+},true);
+new MutationObserver(()=>{
+ showSavedCanvasOrigin();
+ resumeCanvasReview();
+ syncSubmissionResultsHeading();
+}).observe(document.getElementById('root'),{subtree:true,childList:true,attributes:true,attributeFilter:['data-count']});
 const status=message=>{
  document.getElementById('run-status').textContent=message;
  const live=document.getElementById('submission-run-progress');if(live)live.textContent=message;
@@ -55,19 +121,26 @@ function waitForReportImport(digest) {
  });
 }
 async function importBrowserReport(payload) {
- for(const input of document.querySelectorAll('#root input[type=file]')) {
-  if(!input.closest('[data-testid="stFileUploader"]')?.textContent.includes('Browser execution results (automatic)'))continue;
-  const content=JSON.stringify(payload);
-  const digest=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(content))),b=>b.toString(16).padStart(2,'0')).join('');
-  const transfer=new DataTransfer();transfer.items.add(new File([content],'browser-results.json',{type:'application/json'}));
-  input.files=transfer.files;input.dispatchEvent(new Event('change',{bubbles:true}));
-  return await waitForReportImport(digest);
- }
- return false;
+ importingReport=true;
+ syncSubmissionResultsHeading();
+ try {
+  for(const input of document.querySelectorAll('#root input[type=file]')) {
+   if(!input.closest('[data-testid="stFileUploader"]')?.textContent.includes('Browser execution results (automatic)'))continue;
+   const content=JSON.stringify(payload);
+   const digest=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(content))),b=>b.toString(16).padStart(2,'0')).join('');
+   const transfer=new DataTransfer();transfer.items.add(new File([content],'browser-results.json',{type:'application/json'}));
+   input.files=transfer.files;input.dispatchEvent(new Event('change',{bubbles:true}));
+   return await waitForReportImport(digest);
+  }
+  return false;
+ }finally{importingReport=false;syncSubmissionResultsHeading();}
 }
 function linkedSyntaxSummary(result) {
  if(result.linked_python_syntax_error)return ' The browser could not check Canvas-linked Python syntax.';
- if(!result.linked_python_syntax_checked)return '';
+ if(!result.linked_python_syntax_checked){
+  const found=result.students.reduce((total,row)=>total+(row.canvas_python_files?.length||0),0);
+  return found?` Found ${found} linked Python ${found===1?'file':'files'} awaiting a saved Canvas address.`:'';
+ }
  const files=result.students.flatMap(row=>row.linked_python_syntax||[]);
  if(!files.length)return ' No linked Python files were found.';
  const parsed=files.filter(file=>file.status==='Parsed successfully').length;
@@ -117,6 +190,9 @@ function render(){
   for(const check of row.linked_python_syntax||[]){
    const item=document.createElement('p');item.textContent=check.file+' · '+check.status+(check.detail?' · '+check.detail:'');section.append(item);
   }
+  if(!row.linked_python_syntax?.length&&row.canvas_python_files?.length){
+   const item=document.createElement('p');item.textContent='Linked Python files awaiting a syntax check · '+row.canvas_python_files.join(', ');section.append(item);
+  }
   const choose=document.createElement('input');choose.type='checkbox';choose.checked=row.run_selected;choose.onchange=()=>row.run_selected=choose.checked;
   const label=document.createElement('label');label.append(choose,document.createTextNode(' Include this student'));section.append(label);
   const entryChoice=document.createElement('select');entryChoice.multiple=true;entryChoice.setAttribute('aria-label','Entrypoints for '+row.student);
@@ -134,26 +210,27 @@ function render(){
  }
  report.execution_counts={ran:0,test_error:0,unknown:0,not_run:0};for(const row of report.students)report.execution_counts[row.run_summary.category]++;updateRetryButton();
 }
-for(const id of ['run-zip','run-shared','run-resources','run-instructions','run-preset'])document.getElementById(id).addEventListener('change',()=>{inputVersion++;report=null;studentArchives=null;updateRetryButton();document.getElementById('run-code').disabled=true;document.getElementById('run-download').disabled=true;document.getElementById('run-handoff').disabled=true;status('Inputs changed. Click Run submissions to check the current files.');});
-document.getElementById('run-review').onclick=async()=>{
+for(const id of ['run-zip','run-shared','run-resources','run-instructions','run-preset'])document.getElementById(id).addEventListener('change',()=>{inputVersion++;report=null;studentArchives=null;syncSubmissionResultsHeading();updateRetryButton();document.getElementById('run-code').disabled=true;document.getElementById('run-download').disabled=true;document.getElementById('run-handoff').disabled=true;status('Inputs changed. Click Run submissions to check the current files.');});
+async function reviewZip(){
  const file=document.getElementById('run-zip').files[0],instructions=document.getElementById('run-instructions').files[0];
  if(!file){status('Choose a submissions ZIP.');return;}
  if(activeReview||activeExecution)return;
- const version=inputVersion;activeReview=true;updateRetryButton();
+ const version=inputVersion,reviewCanvasOrigin=canvasOrigin;activeReview=true;syncSubmissionResultsHeading();updateRetryButton();
  const button=document.getElementById('run-review');button.disabled=true;document.getElementById('run-code').disabled=true;
  try{
-  inputs={archive:await encoded(file),shared_archive:await encoded(document.getElementById('run-shared').files[0]),student_resources_archive:await encoded(document.getElementById('run-resources').files[0]),instructions:await encoded(instructions),instructions_name:instructions?.name,preset:document.getElementById('run-preset').value,canvas_origin:canvasOrigin};
+  inputs={archive:await encoded(file),shared_archive:await encoded(document.getElementById('run-shared').files[0]),student_resources_archive:await encoded(document.getElementById('run-resources').files[0]),instructions:await encoded(instructions),instructions_name:instructions?.name,preset:document.getElementById('run-preset').value,canvas_origin:reviewCanvasOrigin};
   status('Loading browser Python and extracting assignment parts…');
   const result=await job({mode:'review'});
   if(!result.students)throw Error(result.log||'Review did not complete');
   if(version!==inputVersion){status('Uploads changed; review the current inputs again.');return;}
   const review=splitReviewResult(result);report=review.report;studentArchives=review.studentArchives;render();document.getElementById('run-code').disabled=false;document.getElementById('run-download').disabled=false;document.getElementById('run-handoff').disabled=false;
   status(`Reviewed ${report.students.length} student groups and ${report.assignment.requirements.length} assignment parts. Evidence is a search aid, not a completion verdict.`+linkedSyntaxSummary(report));
- }catch(error){status(String(error));}finally{button.disabled=false;activeReview=false;updateRetryButton();}
-};
+ }catch(error){status(String(error));}finally{button.disabled=false;activeReview=false;syncSubmissionResultsHeading();updateRetryButton();}
+}
+document.getElementById('run-review').onclick=async()=>{try{await reviewZip();}finally{resumeCanvasReview();syncSubmissionResultsHeading();}};
 async function runCode(retryOnly=false){
  if(!report||activeExecution||activeReview)return;
- const currentReport=report;activeExecution=true;updateRetryButton();
+ const currentReport=report;activeExecution=true;syncSubmissionResultsHeading();updateRetryButton();
  const button=document.getElementById('run-code');button.disabled=true;document.getElementById('run-review').disabled=true;
  document.getElementById('run-handoff').disabled=true;document.getElementById('run-download').disabled=true;
  try{
@@ -187,7 +264,7 @@ async function runCode(retryOnly=false){
   status('Browser runs finished. Updating the Streamlit table and TA downloads…');
   const imported=await importBrowserReport(report);
   status(`Browser checks completed. ${currentReport.execution_counts.ran} ran, ${currentReport.execution_counts.test_error} had a test error, ${currentReport.execution_counts.unknown} remain undetermined, ${currentReport.execution_counts.not_run} were not tested. `+(imported?'The Streamlit table and TA downloads are updated.':'Use the downloads in browser diagnostics; the Streamlit import has not been confirmed.')+linkedSyntaxSummary(currentReport));
- }finally{activeExecution=false;button.disabled=false;document.getElementById('run-review').disabled=false;document.getElementById('run-handoff').disabled=!report;document.getElementById('run-download').disabled=!report;updateRetryButton();}
+ }finally{activeExecution=false;button.disabled=false;document.getElementById('run-review').disabled=false;document.getElementById('run-handoff').disabled=!report;document.getElementById('run-download').disabled=!report;updateRetryButton();resumeCanvasReview();syncSubmissionResultsHeading();}
 }
 document.getElementById('run-code').onclick=()=>runCode(false);
 document.getElementById('run-retry').onclick=()=>runCode(true);
@@ -241,7 +318,9 @@ document.addEventListener('change',event=>{
  const label=uploader.textContent;
  if(label.includes('Canvas submissions ZIP')) {
   mirrorUpload('run-zip',input.files);copyReviewChecklist();
-  status('ZIP ready. Review submissions for syntax and evidence, or run detected entrypoints.');
+  status(canvasOrigin
+   ? 'ZIP ready. Review submissions to check bundled and linked Python syntax.'
+   : 'ZIP ready. Review submissions to find linked Python files.');
  } else if(label.includes('Assignment PDF, text checklist')) {
   mirrorUpload('run-instructions',input.files);
  } else if(label.includes('Shared course-files ZIP')) {
@@ -254,6 +333,15 @@ document.addEventListener('change',event=>{
 document.addEventListener('click',async event=>{
  const button=event.target.closest('button');
  if(!button||!button.closest('#root'))return;
+ const label=button.textContent.trim();
+ if(label==='Save Canvas address') {
+  const setup=canvasSetup(),input=canvasOriginInput();
+  if(input&&(!setup||setup.contains(button))){
+   event.preventDefault();event.stopImmediatePropagation();
+   saveCanvasOrigin(input);
+   return;
+  }
+ }
  const uploader=button.closest('[data-testid="stFileUploader"]')||button.closest('[data-testid="stElementContainer"]');
  if(uploader&&event.target.closest('[data-testid="stFileUploaderDeleteBtn"]')) {
   const text=uploader.textContent;
@@ -261,46 +349,56 @@ document.addEventListener('click',async event=>{
   if(text.includes('Student-specific files ZIP'))mirrorUpload('run-resources',[]);
   if(text.includes('Canvas submissions ZIP'))mirrorUpload('run-zip',[]);
  }
- const label=button.textContent.trim();
- const reviewingOnly=label==='Review submissions (no code execution)';
- if(reviewingOnly&&!canvasOrigin)return;
- if(!reviewingOnly&&!['Run submissions','Retry interrupted runs'].includes(label))return;
- if(activeReview||activeExecution){event.preventDefault();event.stopImmediatePropagation();return;}
- if(label==='Retry interrupted runs') {
-  if(!report||!studentArchives) {
-   let previous=null;
-   for(const input of document.querySelectorAll('#root input[type=file]')) {
-    if(input.closest('[data-testid="stFileUploader"]')?.textContent.includes('Browser execution results (automatic)')&&input.files[0]) {
-     try{previous=JSON.parse(await input.files[0].text());}catch(error){status('Cannot read prior browser results.');return;}
-    }
-   }
-   if(!previous){status('Run submissions first to prepare the execution files.');return;}
-   copyReviewChecklist();await document.getElementById('run-review').onclick();
-   if(!matchingReviewInputs(report,previous)){status('Previous results belong to different inputs or supporting files. Run the current submissions again.');return;}
-   const prior=new Map(previous.students.map(row=>[row.student,row]));
-   for(const row of report.students)row.execution=prior.get(row.student)?.execution||[];
-  }
-  await runCode(true);return;
- }
- const previousReport=report;
- copyReviewChecklist();document.getElementById('run-mock').checked=true;
- const details=document.getElementById('browser-runner-details');if(details&&!reviewingOnly)details.open=false;
- await document.getElementById('run-review').onclick();
- if(reviewingOnly) {
-  if(!report?.linked_python_syntax_checked)return;
-  if(matchingReviewInputs(report,previousReport)){
-   const prior=new Map(previousReport.students.map(row=>[row.student,row]));
-   for(const row of report.students){
-    const earlier=prior.get(row.student);
-    if(earlier){row.execution=earlier.execution;row.run_selected=earlier.run_selected;row.browser_entrypoints=earlier.browser_entrypoints;}
-   }
-   render();
-  }
-  const reviewed=report;
-  status('Linked Python syntax checked. Updating the review table and TA downloads…');
-  const imported=await importBrowserReport(syntaxReviewPayload(reviewed));
-  if(report===reviewed)status((imported?'The review table and TA downloads are updated.':'Use the downloads in browser diagnostics; the Streamlit import has not been confirmed.')+linkedSyntaxSummary(reviewed));
+ if(submissionResultsBusy()&&button.closest('[data-testid="stDownloadButton"]')){
+  event.preventDefault();event.stopImmediatePropagation();
+  status('The report is still updating. Download it after the browser checks finish.');
   return;
  }
- if(report&&!document.getElementById('run-code').disabled)await runCode(false);
+ const reviewingOnly=label==='Review submissions (no code execution)';
+ if(!reviewingOnly&&!['Run submissions','Retry interrupted runs'].includes(label))return;
+ if(activeReview||activeExecution||importingReport||handlingAction){event.preventDefault();event.stopImmediatePropagation();return;}
+ handlingAction=true;
+ syncSubmissionResultsHeading();
+ try {
+  if(label==='Retry interrupted runs') {
+   if(!report||!studentArchives) {
+    let previous=null;
+    for(const input of document.querySelectorAll('#root input[type=file]')) {
+     if(input.closest('[data-testid="stFileUploader"]')?.textContent.includes('Browser execution results (automatic)')&&input.files[0]) {
+      try{previous=JSON.parse(await input.files[0].text());}catch(error){status('Cannot read prior browser results.');return;}
+     }
+    }
+    if(!previous){status('Run submissions first to prepare the execution files.');return;}
+    copyReviewChecklist();await reviewZip();
+    if(!matchingReviewInputs(report,previous)){status('Previous results belong to different inputs or supporting files. Run the current submissions again.');return;}
+    const prior=new Map(previous.students.map(row=>[row.student,row]));
+    for(const row of report.students)row.execution=prior.get(row.student)?.execution||[];
+   }
+   await runCode(true);return;
+  }
+  const previousReport=report;
+  copyReviewChecklist();document.getElementById('run-mock').checked=true;
+  const details=document.getElementById('browser-runner-details');if(details&&!reviewingOnly)details.open=false;
+  await reviewZip();
+  if(reviewingOnly) {
+   if(!report?.canvas_python_inventory_checked)return;
+   if(matchingReviewInputs(report,previousReport)){
+    const prior=new Map(previousReport.students.map(row=>[row.student,row]));
+    for(const row of report.students){
+     const earlier=prior.get(row.student);
+     if(earlier){row.execution=earlier.execution;row.run_selected=earlier.run_selected;row.browser_entrypoints=earlier.browser_entrypoints;}
+    }
+    render();
+   }
+   const reviewed=report,payload=syntaxReviewPayload(reviewed);
+   payload.canvas_python_inventory_checked=true;
+   payload.linked_python_syntax_checked=Boolean(reviewed.linked_python_syntax_checked);
+   for(const [index,row] of payload.students.entries())row.canvas_python_files=reviewed.students[index].canvas_python_files||[];
+   status('Updating the review table and TA downloads…'+linkedSyntaxSummary(reviewed));
+   const imported=await importBrowserReport(payload);
+   if(report===reviewed)status((imported?'The review table and TA downloads are updated.':'Use the downloads in browser diagnostics; the Streamlit import has not been confirmed.')+linkedSyntaxSummary(reviewed));
+   return;
+  }
+  if(report&&!document.getElementById('run-code').disabled)await runCode(false);
+ }finally{handlingAction=false;resumeCanvasReview();syncSubmissionResultsHeading();}
 },true);

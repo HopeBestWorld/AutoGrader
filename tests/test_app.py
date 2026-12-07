@@ -24,6 +24,10 @@ import app
 app.main()
 '''
 
+LINKED_UI = UI.replace('class Upload(io.BytesIO):', """    linked = '<a href="/users/123/files/456?verifier=fixture" title="linked.py">Python submission</a>'
+    z.writestr(zipfile.ZipInfo('demo_123_text.html'), linked)
+class Upload(io.BytesIO):""")
+
 
 class AppTests(unittest.TestCase):
     def test_native_import_keeps_decisions_history_and_survives_browser_rerenders(self):
@@ -77,6 +81,38 @@ class AppTests(unittest.TestCase):
         result = at.session_state['report']['rows'][0]['execution'][0]
         self.assertEqual(result['returncode'], 0, result['log'])
         self.assertIn('UI_EXECUTION_OK', result['log'])
+
+    def test_native_results_heading_tracks_review_and_run(self):
+        script = UI.replace('print("UI_EXECUTION_OK")', 'raise ValueError("SYNTHETIC_TEST_FAILURE")')
+        script = script.replace('app.main()', """from streamlit.delta_generator import DeltaGenerator
+from unittest.mock import patch
+
+st.session_state['result_headings'] = []
+original_subheader = DeltaGenerator.subheader
+
+def record_subheader(generator, body, *args, **kwargs):
+    if body.startswith('Submission results'):
+        st.session_state['result_headings'].append(body)
+    return original_subheader(generator, body, *args, **kwargs)
+
+with patch.object(DeltaGenerator, 'subheader', record_subheader):
+    app.main()""")
+        at = AppTest.from_string(script).run(timeout=30)
+        self.assertEqual(at.session_state['result_headings'], [])
+        expected = ['Submission results in progress', 'Submission results']
+        next(b for b in at.button if b.label.startswith('Review submissions')).click().run(timeout=30)
+        self.assertFalse(at.exception)
+        self.assertEqual(at.session_state['result_headings'], expected)
+
+        next(c for c in at.checkbox if c.label.startswith('Execute student code')).check().run()
+        next(b for b in at.button if b.label == 'Review and run submissions').click().run(timeout=30)
+        self.assertFalse(at.exception)
+        self.assertEqual(at.session_state['result_headings'], expected)
+        self.assertEqual([h.value for h in at.subheader if h.value.startswith('Submission results')],
+                         ['Submission results'])
+        result = at.session_state['report']['rows'][0]['execution'][0]
+        self.assertNotEqual(result['returncode'], 0)
+        self.assertIn('SYNTHETIC_TEST_FAILURE', result['log'])
 
     def test_linked_python_syntax_checks_keep_review_and_execution_separate(self):
         script = UI.replace('class Upload(io.BytesIO):', """    z.writestr(zipfile.ZipInfo('demo_123_text.html'), '<p>Canvas link wrapper</p>')
@@ -163,8 +199,57 @@ with patch('canvas_link_syntax.check_canvas_link_syntax', side_effect=linked_syn
         self.assertEqual(row['linked_python_syntax'][0]['status'], 'Parsed successfully')
         self.assertEqual(row['execution'][0]['returncode'], 0)
 
+    def test_native_pending_links_resume_on_set_canvas_address(self):
+        script = LINKED_UI.replace('app.main()', """from unittest.mock import patch
+def check_links(archive_bytes, canvas_url):
+    assert canvas_url == 'https://school.instructure.com'
+    st.session_state['linked_checks'] = st.session_state.get('linked_checks', 0) + 1
+    return {'demo_123': [{'file': 'linked.py', 'status': 'Parsed successfully', 'detail': ''}]}
+with patch('canvas_link_syntax.check_canvas_link_syntax', side_effect=check_links):
+    app.main()""")
+        at = AppTest.from_string(script).run(timeout=30)
+        next(b for b in at.button if b.label.startswith('Review submissions')).click().run(timeout=30)
+        self.assertFalse(at.exception)
+        self.assertNotIn('linked_checks', at.session_state)
+        row = at.session_state['report']['rows'][0]
+        self.assertEqual(row['canvas_python_files'], ['linked.py'])
+        self.assertEqual(row['execution'], [])
+        self.assertTrue(any('Pending Canvas-linked Python syntax checks (1)' in m.value for m in at.warning))
+        self.assertTrue(any('id="canvas-links-pending" data-count="1"' in m.value for m in at.markdown))
+        self.assertTrue(any(
+            'Syntax status' in table.value and 'Pending' in table.value['Syntax status'].values
+            for table in at.dataframe
+        ))
+        next(s for s in at.selectbox if s.label == 'Completion decision').select('Complete').run()
+        prior_attempt = {'file': 'main.py', 'status': 'BROWSER EXECUTION ERROR', 'log': 'Existing result'}
+        at.session_state['report']['rows'][0]['execution'] = [prior_attempt]
+        next(t for t in at.text_input if t.label == 'Canvas assignment URL').set_value(
+            'https://school.instructure.com/courses/111').run(timeout=30)
+        self.assertFalse(at.exception)
+        self.assertEqual(at.session_state['linked_checks'], 1)
+        row = at.session_state['report']['rows'][0]
+        self.assertEqual(row['linked_python_syntax'][0]['status'], 'Parsed successfully')
+        self.assertEqual(row['execution'], [prior_attempt])
+        self.assertEqual(row['requirements'][0]['review'], 'Complete')
+        self.assertFalse(any('id="canvas-links-pending"' in m.value for m in at.markdown))
+        at.run(timeout=30)
+        self.assertEqual(at.session_state['linked_checks'], 1)
+
+    def test_pages_canvas_address_is_available_before_zip_upload(self):
+        at = AppTest.from_string("""import app
+from unittest.mock import patch
+
+with patch('app.native_execution_available', return_value=False), patch('streamlit.file_uploader', return_value=None):
+    app.main()""").run(timeout=30)
+        self.assertFalse(at.exception)
+        address = next(t for t in at.text_input if t.label == 'Canvas address')
+        self.assertEqual(address.proto.placeholder, 'https://canvas.cornell.edu')
+        self.assertTrue(any(b.label == 'Save Canvas address' and not b.disabled for b in at.button))
+        self.assertTrue(any('id="run-canvas-setting" role="status"' in m.value for m in at.markdown))
+        self.assertFalse(any(b.label == 'Run submissions' for b in at.button))
+
     def test_pages_automatic_linked_syntax_preserves_execution_and_review(self):
-        script = UI.replace("    return Upload(buf.getvalue()) if label == 'Canvas submissions ZIP' else None", """    import hashlib, json
+        script = LINKED_UI.replace("    return Upload(buf.getvalue()) if label == 'Canvas submissions ZIP' else None", """    import hashlib, json
     from grader_core import load_profile, profile_digest
     report_mode = st.session_state.get('browser_report')
     if label == 'Browser execution results (automatic)' and report_mode:
@@ -188,6 +273,17 @@ with patch('canvas_link_syntax.check_canvas_link_syntax', side_effect=linked_syn
 with patch('app.native_execution_available', return_value=False):
     app.main()""")
         at = AppTest.from_string(script).run(timeout=30)
+        self.assertTrue(any('submission-results-before-review' in m.value for m in at.markdown))
+        next(b for b in at.button if b.label.startswith('Review submissions')).click().run(timeout=30)
+        self.assertFalse(at.exception)
+        headings = [m.value for m in at.markdown if 'id="submission-results-heading"' in m.value]
+        self.assertEqual(len(headings), 1)
+        self.assertNotIn('submission-results-before-review', headings[0])
+        self.assertIn('Submission results in progress', headings[0])
+        self.assertEqual(at.session_state['report']['rows'][0]['canvas_python_files'], ['linked.py'])
+        self.assertTrue(any('below the ZIP upload' in m.value for m in at.warning))
+        self.assertTrue(any('id="canvas-links-pending" data-count="1"' in m.value for m in at.markdown))
+
         at.session_state['browser_report'] = 'combined'
         next(b for b in at.button if b.label == 'Run submissions').click().run(timeout=30)
         self.assertFalse(at.exception)
@@ -195,6 +291,7 @@ with patch('app.native_execution_available', return_value=False):
         self.assertEqual(row['linked_python_syntax'][0]['status'], 'Parsed successfully')
         self.assertNotIn('source', row['linked_python_syntax'][0])
         self.assertEqual(row['execution'][0]['log'], 'combined')
+        self.assertFalse(any('id="canvas-links-pending"' in m.value for m in at.markdown))
         next(s for s in at.selectbox if s.label == 'Completion decision').select('Complete').run()
 
         at.session_state['browser_report'] = 'syntax-only'

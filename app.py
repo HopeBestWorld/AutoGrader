@@ -1,5 +1,5 @@
 """Reusable assignment execution and completion review UI."""
-from collections import Counter
+from collections import Counter, defaultdict
 import hashlib
 import io
 import json
@@ -16,11 +16,20 @@ from browser_resources import resource_hashes
 from prerequisites import preflight_submission
 from mock_inputs import can_retry_with_mocks
 from linked_syntax_report import REPORT_TYPE, make_linked_syntax_report, read_linked_syntax_report
+from canvas_link_sources import canvas_origin as trusted_canvas_origin, list_python_links
 from grader_core import (normalize_execution_results, native_execution_available, group_submissions, load_profile, profile_digest,
                          review_folder, run_entrypoint, safe_extract, serializable_report,
                          unpack_nested, validate_profile)
 
 ROOT = Path(__file__).parent
+RESULTS_HEADING = 'Submission results'
+RESULTS_IN_PROGRESS = 'Submission results in progress'
+BROWSER_RESULTS_HEADING = (
+    '<h3 id="submission-results-heading">'
+    f'<span class="submission-results-ready">{RESULTS_HEADING}</span>'
+    f'<span class="submission-results-progress">{RESULTS_IN_PROGRESS}</span>'
+    '</h3>'
+)
 
 
 def main():
@@ -56,6 +65,14 @@ def main():
     st.download_button('Download reusable checklist', json.dumps(profile, indent=2), 'assignment-checklist.json', 'application/json')
     st.write(f'**{profile["title"]}** — {len(profile["requirements"])} parts to review')
     archive = st.file_uploader('Canvas submissions ZIP', type=['zip'])
+    if not native_execution:
+        with st.container(key='browser-canvas-setup'):
+            address, save = st.columns([3, 1], vertical_alignment='bottom')
+            address.text_input('Canvas address', key='browser-canvas-address', placeholder='https://canvas.cornell.edu',
+                               help='Use the address of your Canvas course or assignment.')
+            save.button('Save Canvas address', key='browser-save-canvas-address')
+            st.markdown('<p id="run-canvas-setting" role="status">Save once to check Python files linked from Canvas submissions.</p>',
+                        unsafe_allow_html=True)
     shared = st.file_uploader('Shared course-files ZIP (optional)', type=['zip'], help='Put instructor helpers at the ZIP root, e.g. readability_tools.py or sentiment_toolkit.py, and retain data/ subfolders. Files are copied into each disposable execution copy. Student files take precedence; conflicts are logged.')
     resources = st.file_uploader('Student-specific files ZIP (optional)', type=['zip'], help='One folder per Canvas student key, e.g. smith_12345/book.txt or smith_12345/helper.py. Files are used only for that student, never shared with classmates.')
     if native_execution:
@@ -94,9 +111,7 @@ def main():
     linked_panel = st.expander('Canvas-linked Python files')
     with linked_panel:
         if native_execution:
-            from canvas_link_sources import canvas_origin as trusted_canvas_origin
-
-            st.caption('Set the Canvas address once per session. Reviewing or running a ZIP then checks the syntax of linked Python files.')
+            st.caption('Set the Canvas address once per session. Reviewing or running a ZIP checks linked Python syntax. If a review found pending links, setting the address checks them automatically.')
             canvas_url = st.text_input('Canvas assignment URL', help='A course URL on the same Canvas site also works.').strip()
             if canvas_url:
                 try:
@@ -105,7 +120,6 @@ def main():
                     st.warning(str(exc))
             linked_check_requested = st.button('Check linked Python syntax', disabled=not (archive and canvas_origin))
         else:
-            st.caption('Save your Canvas course or assignment address in Browser execution diagnostics below. Review or run the ZIP to check the syntax of linked Python files.')
             linked_syntax_upload = st.file_uploader(
                 'Import linked Python syntax results (optional)', type=['json'],
                 help='If the browser cannot reach the links, check the same ZIP in the native app and import its linked-python-syntax.json here.',
@@ -132,12 +146,23 @@ def main():
     state = st.session_state.get('report')
     needs_review = not state or state['id'] != review_id
     review_requested = st.button('Review submissions (no code execution)')
+    results_heading = st.empty()
+    if not native_execution and needs_review:
+        results_heading.markdown(f'<div class="submission-results-before-review">{BROWSER_RESULTS_HEADING}</div>',
+                                 unsafe_allow_html=True)
     if needs_review and (review_requested or browser_run_requested or native_run_requested or linked_check_requested):
+        if native_execution:
+            results_heading.subheader(RESULTS_IN_PROGRESS)
         try:
             with tempfile.TemporaryDirectory(prefix='grader-review-') as tmp:
                 groups = group_submissions(io.BytesIO(archive_bytes), Path(tmp))
                 rows = [review_folder(folder, profile, student) for student, folder in groups.items()]
+                canvas_files = defaultdict(list)
+                for link in list_python_links(archive_bytes):
+                    canvas_files[link['student']].append(link['file'])
                 for row in rows:
+                    if row['student'] in canvas_files:
+                        row['canvas_python_files'] = canvas_files[row['student']]
                     if row['unmatched']:
                         row['selected_entrypoints'] = []
                     elif any(s['marimo'] or s['file'].endswith('.ipynb') for s in row['scripts']):
@@ -146,6 +171,8 @@ def main():
                         row['selected_entrypoints'] = row['entrypoints'][:] if len(row['entrypoints']) == 1 else []
                 st.session_state['report'] = {'id': review_id, 'rows': rows}
         except Exception as exc:
+            if native_execution:
+                results_heading.subheader(RESULTS_HEADING)
             st.error(f'Archive review failed: {type(exc).__name__}: {exc}')
             return
     state = st.session_state.get('report')
@@ -159,7 +186,9 @@ def main():
 
         linked_key = (archive_sha256, canvas_origin)
         cached_key, cached_results = st.session_state.get('native_linked_syntax', (None, None))
-        if linked_check_requested or ((review_requested or native_run_requested) and cached_key != linked_key):
+        should_check = review_requested or native_run_requested or any(row.get('canvas_python_files') for row in rows)
+        if linked_check_requested or (should_check and cached_key != linked_key):
+            results_heading.subheader(RESULTS_IN_PROGRESS)
             try:
                 with st.spinner('Checking linked Python syntax…'):
                     cached_results = check_canvas_link_syntax(archive_bytes, canvas_origin)
@@ -272,25 +301,42 @@ def main():
         if state.get('linked_syntax_import_error'):
             linked_panel.warning(state['linked_syntax_import_error'])
         linked_results = state.get('imported_linked_syntax', state.get('browser_linked_syntax'))
+    pending_links = {}
     for row in rows:
         if linked_results is None:
             row.pop('linked_python_syntax', None)
         else:
             row['linked_python_syntax'] = linked_results.get(row['student'], [])
+        discovered = Counter(row.get('canvas_python_files', []))
+        checked = Counter(result['file'] for result in row.get('linked_python_syntax', []))
+        if remaining := discovered - checked:
+            pending_links[row['student']] = list(remaining.elements())
+    pending_count = sum(map(len, pending_links.values()))
+    if pending_count:
+        next_action = 'Save the Canvas address below the ZIP upload to check them automatically.'
+        if native_execution:
+            next_action = ('Use Check linked Python syntax to try again.' if canvas_origin else
+                           'Enter the Canvas assignment URL under Canvas-linked Python files to check them automatically.')
+        st.warning(f'Pending Canvas-linked Python syntax checks ({pending_count}). {next_action}')
+        st.markdown(f'<span id="canvas-links-pending" data-count="{pending_count}" hidden></span>', unsafe_allow_html=True)
     if linked_results is not None:
         counts = Counter(result['status'] for row in rows for result in row['linked_python_syntax'])
         if counts:
             linked_panel.info(f"{counts['Parsed successfully']} parsed successfully · "
                               f"{counts['Syntax error']} with syntax errors · {counts['Unavailable']} unavailable.")
-        else:
+        elif not pending_count:
             linked_panel.info('No linked Python files were found in the Canvas text submissions.')
         linked_panel.download_button('Download linked syntax results', make_linked_syntax_report(archive_sha256, rows),
                                      'linked-python-syntax.json', 'application/json')
 
     if not rows:
+        if native_execution:
+            results_heading.subheader(RESULTS_HEADING)
         st.warning('No submissions found in this archive.')
         return
-    st.subheader('Submission results')
+    if not native_execution:
+        results_heading.empty()
+        st.markdown(BROWSER_RESULTS_HEADING, unsafe_allow_html=True)
     if not native_execution and any(e.get('file') and retryable_browser_result(e) for row in rows for e in row['execution']):
         st.button('Retry interrupted runs')
         st.caption('Retries browser timeouts and runtime interruptions. Completed runs and code-error results are kept.')
@@ -329,6 +375,8 @@ def main():
         return shared_root, student_root, mock_root
 
     if st.button('Check missing prerequisites (no execution)', disabled=not selected):
+        if native_execution:
+            results_heading.subheader(RESULTS_IN_PROGRESS)
         try:
             with tempfile.TemporaryDirectory(prefix='grader-audit-') as tmp:
                 groups = group_submissions(io.BytesIO(archive.getvalue()), Path(tmp))
@@ -341,6 +389,7 @@ def main():
             st.error(f'Prerequisite check failed: {exc}')
     run_selected = st.button('Run selected entrypoints', disabled=not native_execution or not consent or not selected)
     if native_run_requested or run_selected:
+        results_heading.subheader(RESULTS_IN_PROGRESS)
         students_to_run = eligible if native_run_requested else selected
         first_attempt_mock = mock_enabled and not native_run_requested
         try:
@@ -403,10 +452,15 @@ def main():
     row['selected_entrypoints'] = st.multiselect('Entrypoints for this student', options, default=row['selected_entrypoints'], key=f'entry-{review_id}-{student}')
     st.caption('Marimo and Jupyter notebooks are selected by default. When several plain Python files exist, select the main script; helper modules are not automatically run.')
     st.dataframe(row['scripts'], hide_index=True)
-    if linked_results := row.get('linked_python_syntax'):
+    linked_results = row.get('linked_python_syntax', [])
+    pending = pending_links.get(student, [])
+    if linked_results or pending:
         with st.expander('Linked Python syntax results', expanded=True):
-            st.dataframe([{'File': result['file'], 'Syntax status': result['status'], 'Details': result['detail']}
-                          for result in linked_results], hide_index=True)
+            checks = [{'File': result['file'], 'Syntax status': result['status'], 'Details': result['detail']}
+                      for result in linked_results]
+            checks.extend({'File': file, 'Syntax status': 'Pending', 'Details': 'Awaiting a linked Python syntax result.'}
+                          for file in pending)
+            st.dataframe(checks, hide_index=True)
     st.write('Attachments:', row['attachments'])
     if row['word_counts']:
         st.dataframe(row['word_counts'], hide_index=True)
@@ -538,6 +592,8 @@ def main():
         st.download_button('Download part-by-part checklist CSV', files['part-checklist.csv'], 'part-checklist.csv', 'text/csv')
         st.download_button('Download report with review decisions and execution logs', files['submission-report.json'], 'submission-report.json', 'application/json')
     st.caption('Download before leaving the session; results are held in memory. The original Canvas ZIP remains your source for all files and attachments.')
+    if native_execution:
+        results_heading.subheader(RESULTS_HEADING)
     if browser_result_digest:
         # The browser bridge waits for this marker after the updated downloads render.
         st.markdown(f'<span id="browser-report-ready" data-result-digest="{browser_result_digest}"></span>', unsafe_allow_html=True)
