@@ -113,7 +113,20 @@ def list_python_links(archive_bytes, origin=None):
                     targets.setdefault((key, file_id), {'student': key, **target})
     return list(targets.values())
 
-
+def _compile_allowing_marimo_future(tree, filename):
+    try:
+        compile(tree, filename, 'exec', dont_inherit=True)
+    except SyntaxError as exc:
+        if 'from __future__' not in (exc.msg or '') or not marimo_import_line(tree):
+            raise
+        for node in ast.walk(tree):
+            if isinstance(node, ast.FunctionDef):
+                node.body = [s for s in node.body
+                             if not (isinstance(s, ast.ImportFrom) and s.module == '__future__')]
+                node.body = node.body or [ast.Pass()]
+        ast.fix_missing_locations(tree)
+        compile(tree, filename, 'exec', dont_inherit=True)
+        
 def parse_linked_source(source_bytes, filename, content_type, profile=None):
     content_type = content_type.partition(';')[0].strip().lower()
     if len(source_bytes) > MAX_PYTHON_BYTES:
@@ -123,7 +136,7 @@ def parse_linked_source(source_bytes, filename, content_type, profile=None):
         return {'file': filename, 'status': 'Unavailable', 'detail': 'Canvas returned a web page or an API response. The file may require sign-in.'}
     try:
         tree = ast.parse(source_bytes, filename)
-        compile(tree, filename, 'exec', dont_inherit=True)
+        _compile_allowing_marimo_future(tree, filename)   # was: compile(tree, filename, 'exec', dont_inherit=True)
     except SyntaxError as exc:
         return {'file': filename, 'status': 'Syntax error', 'detail': f'Line {exc.lineno or "unknown"}: {exc.msg}'}
     except (OverflowError, RecursionError, ValueError):
