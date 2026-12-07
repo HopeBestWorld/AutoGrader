@@ -13,24 +13,36 @@ json.dumps(list_python_links(execution_bytes, job.get("canvas_origin") or None))
  for(const row of result.students)row.canvas_python_files=[];
  for(const {student,file} of targets)students.get(student)?.canvas_python_files.push(file);
  result.canvas_python_inventory_checked=true;
- if(!origin)return;
- if(!targets.length){result.linked_python_syntax_checked=true;return;}
- const clientURL=new URL('./worker-client.mjs',self.location.href);
- clientURL.search=self.location.search;
- const {checkBrowserCanvasLinks}=await import(clientURL);
- const parse=py.globals.get('parse_browser_source'),allowedDownload=py.globals.get('allowed_canvas_download');
- let checked;
- try {
-  checked=await checkBrowserCanvasLinks(targets,{
-   origin,allowedDownload,maxBytes:py.runPython('MAX_PYTHON_BYTES'),
-   parseSource:(source,name,contentType)=>JSON.parse(parse(source,name,contentType)),
-  });
- }finally{parse.destroy();allowedDownload.destroy();}
- for(const {student,file,status,detail} of checked) {
-  const row=students.get(student);
-  if(row)(row.linked_python_syntax??=[]).push({file,status,detail});
+ if(origin&&targets.length) {
+  const clientURL=new URL('./worker-client.mjs',self.location.href);
+  clientURL.search=self.location.search;
+  const {checkBrowserCanvasLinks}=await import(clientURL);
+  const parse=py.globals.get('parse_browser_source'),allowedDownload=py.globals.get('allowed_canvas_download');
+  let checked;
+  try {
+   checked=await checkBrowserCanvasLinks(targets,{
+    origin,allowedDownload,maxBytes:py.runPython('MAX_PYTHON_BYTES'),
+    parseSource:(source,name,contentType)=>JSON.parse(parse(source,name,contentType)),
+   });
+  }finally{parse.destroy();allowedDownload.destroy();}
+  for(const {student,...check} of checked) {
+   const row=students.get(student);
+   if(row)(row.linked_python_syntax??=[]).push(check);
+  }
  }
- result.linked_python_syntax_checked=true;
+ if(origin)result.linked_python_syntax_checked=true;
+ const linkedRows=result.students.filter(row=>row.canvas_python_files.length);
+ if(!linkedRows.length)return;
+ py.globals.set('linked_rows_json',JSON.stringify(linkedRows));
+ const refreshed=JSON.parse(py.runPython(`
+from grader_core import refresh_marimo_evidence
+
+linked_rows = json.loads(linked_rows_json)
+for row in linked_rows:
+    refresh_marimo_evidence(row)
+json.dumps(linked_rows)
+`));
+ for(const row of refreshed)Object.assign(students.get(row.student),row);
 }
 
 onmessage=async({data})=>{

@@ -18,7 +18,7 @@ from mock_inputs import can_retry_with_mocks
 from linked_syntax_report import REPORT_TYPE, make_linked_syntax_report, read_linked_syntax_report
 from canvas_link_sources import canvas_origin as trusted_canvas_origin, list_python_links
 from grader_core import (normalize_execution_results, native_execution_available, group_submissions, load_profile, profile_digest,
-                         review_folder, run_entrypoint, safe_extract, serializable_report,
+                         refresh_marimo_evidence, review_folder, run_entrypoint, safe_extract, serializable_report,
                          unpack_nested, validate_profile)
 
 ROOT = Path(__file__).parent
@@ -307,6 +307,7 @@ def main():
             row.pop('linked_python_syntax', None)
         else:
             row['linked_python_syntax'] = linked_results.get(row['student'], [])
+        refresh_marimo_evidence(row)
         discovered = Counter(row.get('canvas_python_files', []))
         checked = Counter(result['file'] for result in row.get('linked_python_syntax', []))
         if remaining := discovered - checked:

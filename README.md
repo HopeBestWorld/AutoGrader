@@ -9,7 +9,7 @@ The GitHub Pages app runs Streamlit and supported Python submissions in your bro
 ## Quick start: check submissions in the browser
 
 1. [Open the app](https://hopebestworld.github.io/AutoGrader/) in a current desktop browser. Allow time for the initial Python runtime download.
-2. Select the Assignment 7 or 8 checklist, or upload your assignment instructions as PDF, text, Markdown, or checklist JSON. Review the extracted requirements under **Review or edit the requirement checklist** before using them.
+2. Select the Assignment 7 or 8 checklist, or upload your assignment instructions as PDF, text, Markdown, or checklist JSON. Review the extracted requirements under **Review or edit the requirement checklist** before using them. The draft keeps recognizable examples and optional guidance in the source description. A standalone marimo setup check looks for a marimo application in readable Python source.
 3. Upload the **Canvas submissions ZIP**, including the students' executable source files and the documents/data they used. Each student's bundled files stay with that student and take precedence over generated inputs. Saved outputs alone cannot be executed.
 4. Click **Run submissions**. No execution mode selection is needed: the app attempts to run with supplied files first and retries with test substitutes if a supported file or helper is missing. It runs detected entrypoints in fresh browser workers and returns results to the Streamlit table. Expand the browser diagnostics panel below the app for progress or advanced controls.
 5. Read **Runs?**, **Test inputs**, **Reason**, and **Next step** for each student. **Yes — with mocks** means the tested code path finished with the recorded substitutes. **Unknown** means the available inputs or browser environment prevented a determination. See [Understanding run outcomes](#understanding-run-outcomes) for the other result categories.
@@ -252,7 +252,7 @@ The HTML is a report-only snapshot. It includes evidence excerpts and run record
 
 For a spreadsheet like the sample exports, choose **Download combined results CSV** in the app. It puts each student's run result, test inputs, checkmark/cross counts, parts to check first, and all assignment-part statuses in one row.
 
-CSV part cells default to **✅** when candidate evidence is found for the required answer types, and **❌** when evidence is missing, partial, or unassessed. Recorded **Complete / Incomplete** decisions override those automatic defaults; an explicitly **Not applicable** part uses **➖**. The same symbols appear in the overview and detailed checklist CSVs, including the CSV downloaded from the HTML report. The combined CSV uses checkmark/cross counts without a separate needs-review column. Automatic symbols are a starting checklist for the TA; detailed evidence and recorded review decisions remain in the HTML and JSON reports.
+CSV part cells default to **✅** when candidate evidence is found for the required answer types and **❌** when evidence is missing, partial, or unassessed. **?** means the source needed for a check was unavailable. Recorded **Complete / Incomplete** decisions override the automatic defaults. An explicitly **Not applicable** part uses **➖**. The same symbols appear in the overview and detailed checklist CSVs, including the CSV downloaded from the HTML report. Automatic symbols are a starting checklist for the TA. Detailed evidence and recorded review decisions remain in the HTML and JSON reports.
 
 ### Other export formats
 

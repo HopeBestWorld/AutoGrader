@@ -157,10 +157,11 @@ test('Canvas browser checks limit responses and retain only sanitized syntax out
   },
   parseSource(source,file,mime){
    parsed.push([file,new TextDecoder().decode(source),mime]);
-   return {file,status:'Parsed successfully',detail:'',source,url:'private'};
+   return {file,status:'Parsed successfully',detail:'',marimo_line:0,source,url:'private'};
   },
  });
  assert.deepEqual(parsed,[['pass.py','p = 1','text/plain']]);
+ assert.equal(outcomes[0].marimo_line,0);
  assert.deepEqual(outcomes.map(result=>result.status),['Parsed successfully','Unavailable','Unavailable','Unavailable','Unavailable']);
  assert.match(outcomes[1].detail,/cross-origin/);
  assert.match(outcomes[2].detail,/size limit/);
@@ -187,11 +188,15 @@ test('Canvas batch timeout stops starting queued downloads',async()=>{
 test('syntax-only upload leaves source, verifiers and execution records out',()=>{
  const report={archive_sha256:'archive',assignment_digest:'checklist',browser_resources:{},students:[{
   student:'test_1',execution:[{log:'prior'}],requirements:[{}],
-  linked_python_syntax:[{file:'paper.py',status:'Syntax error',detail:'Line 2',url:'verifier',source:'raw'}],
+  linked_python_syntax:[{file:'paper.py',status:'Parsed successfully',detail:'',marimo_line:2,url:'verifier',source:'raw'},
+   {file:'legacy.py',status:'Syntax error',detail:'Line 1'}],
  }]};
  const payload=syntaxReviewPayload(report);
  assert.equal(payload.syntax_only,true);
  assert.equal(payload.linked_python_syntax_checked,true);
- assert.deepEqual(payload.students,[{student:'test_1',linked_python_syntax:[{file:'paper.py',status:'Syntax error',detail:'Line 2'}]}]);
+ assert.deepEqual(payload.students,[{student:'test_1',linked_python_syntax:[
+  {file:'paper.py',status:'Parsed successfully',detail:'',marimo_line:2},
+  {file:'legacy.py',status:'Syntax error',detail:'Line 1'},
+ ]}]);
  assert.doesNotMatch(JSON.stringify(payload),/source":|verifier|prior|execution/);
 });

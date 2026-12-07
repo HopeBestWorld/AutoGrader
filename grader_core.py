@@ -117,19 +117,44 @@ def pdf_text(data):
     return text
 
 
+def requirement_criterion(sentence):
+    if re.match(
+        r'^(?:for example\b|definitions are important\b|but beware\b|feel free\b|'
+        r'it is often helpful\b|also consider\b|these may be\b|helper code (?:will be|is) provided\b|'
+        r'make any corrections or edits\b.*\byou see fit\b)',
+        sentence, re.I,
+    ):
+        return ''
+    if re.match(r'^you may\b', sentence, re.I):
+        # Keep a required action that follows an explicit permission.
+        parts = re.split(r'[,;]\s*but\s+', sentence, maxsplit=1, flags=re.I)
+        if len(parts) > 1 and re.match(r'(?:save|submit|include|provide|use|you must)\b', parts[1], re.I):
+            return parts[1][0].upper() + parts[1][1:]
+        return sentence if re.search(r'\b(?:but|must|required|need to)\b', sentence, re.I) else ''
+    return sentence
+
+
 def infer_requirement_fields(title, description):
     """Draft evidence search hints from the instruction wording."""
     heading = re.sub(r'^\s*(?:(?:part|section|task|question)\s+)?\d+[a-z]?\s*[:.)-]?\s*', '', title, flags=re.I)
     topic = heading or title
     paragraphs = re.split(r'\n\s*\n|\n(?=\s*(?:[-*•]|\d+[.)])\s)', description)
     criteria = [
-        sentence.strip()
+        criterion
         for paragraph in paragraphs
         for sentence in re.split(r'(?<=[.!?])\s+(?=[A-Z("“])',
                                  ' '.join(paragraph.strip().lstrip('-*• ').split()))
-        if sentence.strip()
+        if (criterion := requirement_criterion(sentence.strip()))
     ] or [topic]
-    instruction = f'{topic} {description}'
+    if len(criteria) == 1 and re.fullmatch(
+        r'(?:use marimo|(?:create|use|make|submit) (?:a |the )?marimo notebook(?: (?:called|named) [^\s]+)?)[.!]?',
+        criteria[0], re.I,
+    ):
+        return {
+            'keywords': ['marimo'], 'criteria': ['Use marimo.'],
+            'evidence_types': ['code'], 'evidence_check': 'marimo_notebook',
+        }
+    instruction = ' '.join([topic, *criteria])
     keywords = list(dict.fromkeys(
         word for word in re.findall(r'[^\W\d_][\w-]{2,}', instruction.casefold())
         if word not in STOPWORDS and word not in {'will', 'are', 'can', 'may', 'have', 'any', 'each', 'these', 'might', 'what', 'was', 'were'}
@@ -138,13 +163,13 @@ def infer_requirement_fields(title, description):
     if re.search(r'\b(?:setup|implement\w*|analy[sz]\w*|comput\w*|calculat\w*|plot\w*|load\w*|install\w*|(?:create|write|submit) (?:an? |the )?(?:marimo |python )?(?:notebook|script|function|program)|write code)\b',
                  instruction, re.I):
         evidence_types.append('code')
-    if re.search(r'\b(?:explain\w*|discuss\w*|reflect\w*|predic\w*|hypothes\w*|describ\w*|summari[sz]\w*|interpret\w*|justif\w*|compar\w*|conclusions?|examples?|find a collection|translation)\b',
+    if re.search(r'\b(?:explain\w*|discuss\w*|reflect\w*|predic\w*|hypothes\w*|describ\w*|summari[sz]\w*|interpret\w*|justif\w*|compar\w*|conclusions?|examples?|translation)\b',
                  instruction, re.I):
         evidence_types.append('prose')
     return {
         'keywords': keywords or [topic.casefold()],
         'criteria': criteria,
-        'evidence_types': evidence_types or ['prose'],
+        'evidence_types': evidence_types,
     }
 
 
@@ -193,6 +218,8 @@ def validate_profile(profile):
                 raise ValueError(f'{field} must be a list of strings')
         if any(kind not in ('code', 'prose') for kind in req['evidence_types']):
             raise ValueError('evidence_types may contain code and/or prose')
+        if 'evidence_check' in req and req['evidence_check'] != 'marimo_notebook':
+            raise ValueError('Unknown checklist evidence check')
     return profile
 
 
@@ -213,6 +240,26 @@ def read_source(path):
         return handle.read()
 
 
+def marimo_notebook_line(tree):
+    """Return the line of a marimo App call, including standard import aliases."""
+    modules = set()
+    constructors = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            modules.update(alias.asname or alias.name for alias in node.names if alias.name == 'marimo')
+        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module == 'marimo':
+            constructors.update(alias.asname or alias.name for alias in node.names if alias.name == 'App')
+    calls = (
+        node.lineno for node in ast.walk(tree)
+        if isinstance(node, ast.Call) and (
+            (isinstance(node.func, ast.Name) and node.func.id in constructors) or
+            (isinstance(node.func, ast.Attribute) and node.func.attr == 'App'
+             and isinstance(node.func.value, ast.Name) and node.func.value.id in modules)
+        )
+    )
+    return min(calls, default=0)
+
+
 def source_blocks(source, name):
     """AST-only analysis: don't execute imports, eval, notebook cells, or markup."""
     blocks = []
@@ -223,19 +270,13 @@ def source_blocks(source, name):
                     'disabled_cells': 0, 'path_literals': [], 'stop_calls': 0}
     imports, paths = set(), set()
     prose_ranges = []
-    marimo_aliases = {'marimo'}
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
                 imports.add(alias.name.split('.')[0])
-                if alias.name == 'marimo':
-                    marimo_aliases.add(alias.asname or alias.name)
         elif isinstance(node, ast.ImportFrom):
             imports.add((node.module or '').split('.')[0])
-            if node.module == 'marimo':
-                marimo_aliases.update(a.asname or a.name for a in node.names)
-    marimo = any(isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == 'App'
-                 and isinstance(n.func.value, ast.Name) and n.func.value.id in marimo_aliases for n in ast.walk(tree))
+    marimo_line = marimo_notebook_line(tree)
     disabled = 0
     stop_calls = 0
     for node in ast.walk(tree):
@@ -267,7 +308,7 @@ def source_blocks(source, name):
                 continue
             excerpt = '\n'.join(lines[node.lineno - 1:min(node.end_lineno, node.lineno + 5)])
             blocks.append({'file': name, 'line': node.lineno, 'kind': 'code', 'text': excerpt})
-    return blocks, {'syntax': 'OK', 'imports': sorted(imports - {''}), 'marimo': marimo,
+    return blocks, {'syntax': 'OK', 'imports': sorted(imports - {''}), 'marimo': bool(marimo_line), 'marimo_line': marimo_line,
                     'disabled_cells': disabled, 'path_literals': sorted(paths), 'stop_calls': stop_calls}
 
 
@@ -369,12 +410,34 @@ def evidence_for(requirement, blocks):
     return found
 
 
+def refresh_marimo_evidence(row):
+    """Update structural evidence from available source, preserving reviewer decisions."""
+    requirements = [req for req in row['requirements'] if req.get('evidence_check') == 'marimo_notebook']
+    if not requirements:
+        return
+    bundled = [item for item in row.get('scripts', []) if Path(item['file']).suffix.lower() == '.py']
+    linked = row.get('linked_python_syntax', [])
+    inspected = [item for item in [*bundled, *linked] if 'marimo_line' in item]
+    evidence = [
+        {'file': item['file'], 'line': item['marimo_line'], 'kind': 'code',
+         'text': 'Marimo application found in the Python source.', 'matched_terms': ['marimo']}
+        for item in inspected if item['marimo_line'] > 0
+    ]
+    linked_count = len(row.get('canvas_python_files', []))
+    pending = not evidence and (not inspected or len(inspected) < len(bundled) + max(len(linked), linked_count))
+    status = ('EVIDENCE FOUND — REVIEW' if evidence else
+              'SOURCE UNAVAILABLE — REVIEW' if pending else 'NO MATCH FOUND — REVIEW')
+    for req in requirements:
+        req.update(evidence=evidence, evidence_status=status, source_unavailable=pending,
+                   missing_evidence_types=[] if evidence else ['code'])
+
+
 def review_folder(folder, profile, student='submission'):
     from execution_diagnostics import inspect_folder_sources
     audit = inspect_folder(folder)
     requirements = []
     for req in profile['requirements']:
-        evidence = evidence_for(req, audit['blocks'])
+        evidence = [] if req.get('evidence_check') == 'marimo_notebook' else evidence_for(req, audit['blocks'])
         kinds = {'prose' if b['kind'] == 'attachment' else b['kind'] for b in evidence}
         missing_types = sorted(set(req.get('evidence_types', [])) - kinds)
         status = ('PARTIAL EVIDENCE — REVIEW' if missing_types else 'EVIDENCE FOUND — REVIEW') if evidence else 'NO MATCH FOUND — REVIEW'
@@ -383,11 +446,13 @@ def review_folder(folder, profile, student='submission'):
     entries = [s['file'] for s in audit['scripts'] if s['marimo'] or s['file'].endswith('.ipynb')]
     if not entries:
         entries = [s['file'] for s in audit['scripts'] if Path(s['file']).name != '__init__.py']
-    return {'student': student, 'profile_digest': profile_digest(profile), 'requirements': requirements,
-            'scripts': audit['scripts'], 'entrypoints': entries, 'attachments': audit['attachments'],
-            'source_diagnostics':inspect_folder_sources(folder),
-            'issues': audit['issues'], 'word_counts': audit['word_counts'], 'files': sorted(str(p.relative_to(folder)) for p in Path(folder).rglob('*') if p.is_file()), 'execution': [],
-            'unmatched': student == 'UNMATCHED_REVIEW'}
+    row = {'student': student, 'profile_digest': profile_digest(profile), 'requirements': requirements,
+           'scripts': audit['scripts'], 'entrypoints': entries, 'attachments': audit['attachments'],
+           'source_diagnostics':inspect_folder_sources(folder),
+           'issues': audit['issues'], 'word_counts': audit['word_counts'], 'files': sorted(str(p.relative_to(folder)) for p in Path(folder).rglob('*') if p.is_file()), 'execution': [],
+           'unmatched': student == 'UNMATCHED_REVIEW'}
+    refresh_marimo_evidence(row)
+    return row
 
 
 def completion_status(row):

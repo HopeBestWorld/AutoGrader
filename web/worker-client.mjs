@@ -39,8 +39,10 @@ export function normalizeCanvasOrigin(address) {
  return null;
 }
 
-function syntaxRecord({file,status,detail}) {
- return {file,status,detail};
+function syntaxRecord({file,status,detail,marimo_line}) {
+ const record={file,status,detail};
+ if(status==='Parsed successfully'&&Number.isSafeInteger(marimo_line)&&marimo_line>=0)record.marimo_line=marimo_line;
+ return record;
 }
 
 export function syntaxReviewPayload(report) {

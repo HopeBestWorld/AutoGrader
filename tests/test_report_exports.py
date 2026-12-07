@@ -31,6 +31,16 @@ def fixture():
 
 
 class ReportExportTests(unittest.TestCase):
+    def test_unreadable_marimo_source_uses_question_mark_until_a_decision_is_recorded(self):
+        report = fixture()
+        part = report['students'][0]['requirements'][0]
+        part.update(evidence=[], review='Needs review', source_unavailable=True)
+        key = '1. Part 0: Analyze'
+        self.assertEqual(compact_rows(report)[0][key], '?')
+        self.assertIn('Source unavailable', html_report(report).decode())
+        part['review'] = 'Complete'
+        self.assertEqual(compact_rows(report)[0][key], '✅')
+
     def test_detected_canvas_links_remain_pending_until_there_are_syntax_results(self):
         report = fixture()
         row = report['students'][0]

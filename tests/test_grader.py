@@ -8,7 +8,7 @@ import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from grader_core import (completion_status, group_submissions, inspect_folder, load_profile,
-                         profile_from_text, review_folder, run_entrypoint, safe_extract,
+                         profile_from_text, refresh_marimo_evidence, review_folder, run_entrypoint, safe_extract,
                          serializable_report, validate_profile)
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -94,6 +94,44 @@ class GraderTests(unittest.TestCase):
     def test_profile_validation(self):
         with self.assertRaises(ValueError): validate_profile({'title': 'a', 'requirements': []})
         with self.assertRaises(ValueError): validate_profile({'title': 'a', 'requirements': [{'id':'x','title':'one'},{'id':'x','title':'two'}]})
+
+    def test_generated_checklist_uses_requirements_instead_of_guidance_as_evidence_hints(self):
+        profile = profile_from_text(
+            'Part 1: Setup\nCreate a marimo notebook called assignment-9.py. Helper code will be provided on canvas.\n'
+            'Part 2: Select passages\nFind 8-12 passages. For example, you may use the play.\n'
+            'Part 3: Collect ratings\nYou may use any system, but save the ratings as CSV.'
+        )
+        setup, passages, ratings = profile['requirements']
+        self.assertEqual(setup['criteria'], ['Use marimo.'])
+        self.assertEqual(setup['keywords'], ['marimo'])
+        self.assertEqual(setup['evidence_check'], 'marimo_notebook')
+        self.assertIn('assignment-9.py', setup['description'])
+        self.assertEqual(passages['criteria'], ['Find 8-12 passages.'])
+        self.assertEqual(passages['evidence_types'], [])
+        self.assertEqual(ratings['criteria'], ['Save the ratings as CSV.'])
+
+    def test_marimo_setup_uses_structure_and_defers_when_source_is_unavailable(self):
+        profile = profile_from_text('Part 1: Setup\nUse marimo.')
+        self.write('saved-output.html', '<p>This page is described as a marimo notebook.</p>')
+        row = review_folder(self.root, profile)
+        part = row['requirements'][0]
+        self.assertTrue(part['source_unavailable'])
+        self.assertFalse(part['evidence'])
+        row['linked_python_syntax'] = [{'file': 'linked.py', 'marimo_line': 4}]
+        refresh_marimo_evidence(row)
+        self.assertFalse(part['source_unavailable'])
+        self.assertEqual(part['evidence'][0]['line'], 4)
+
+        self.write('different-filename.py', 'from marimo import App as Notebook\napp = Notebook()\n')
+        part = review_folder(self.root, profile)['requirements'][0]
+        self.assertFalse(part['source_unavailable'])
+        self.assertEqual(part['evidence'][0]['file'], 'different-filename.py')
+        self.assertEqual(part['evidence'][0]['line'], 2)
+        self.assertEqual(part['review'], 'Needs review')
+        self.write('different-filename.py', 'print("marimo")\n')
+        part = review_folder(self.root, profile)['requirements'][0]
+        self.assertFalse(part['source_unavailable'])
+        self.assertFalse(part['evidence'])
 
     def test_static_review_does_not_execute_and_headings_not_answers(self):
         self.write('main.py', 'raise RuntimeError("MUST NOT RUN")\nimport marimo\napp = marimo.App()\n@app.cell\ndef _(mo):\n    mo.md("## Part 3: Predictions")\n    return\n')

@@ -10,7 +10,8 @@ from urllib.request import Request
 from zipfile import ZipFile
 
 from canvas_link_syntax import CanvasFileRedirects, check_canvas_link_syntax
-from canvas_link_sources import list_python_links
+from canvas_link_sources import list_python_links, parse_linked_source
+from linked_syntax_report import make_linked_syntax_report, read_linked_syntax_report
 
 
 def anchor(owner, file_id, name, origin=''):
@@ -71,8 +72,10 @@ class CanvasLinkSyntaxTests(unittest.TestCase):
         self.assertEqual(set(results), {'student_12'})
         by_file = {item['file']: item for item in results['student_12']}
         self.assertEqual(by_file['valid.py']['status'], 'Parsed successfully')
+        self.assertEqual(by_file['valid.py']['marimo_line'], 0)
         self.assertIn('outside function', by_file['invalid.py']['detail'])
         self.assertEqual(by_file['invalid.py']['status'], 'Syntax error')
+        self.assertNotIn('marimo_line', by_file['invalid.py'])
         self.assertEqual(by_file['login.py']['status'], 'Unavailable')
         self.assertEqual(by_file['denied.py']['status'], 'Unavailable')
         self.assertEqual(Counter(calls), Counter(
@@ -80,6 +83,26 @@ class CanvasLinkSyntaxTests(unittest.TestCase):
             for index in range(1, 5)
         ))
         self.assertNotIn('fixture-secret', json.dumps(results))
+
+    def test_transfers_marimo_location_without_linked_source_or_legacy_changes(self):
+        source = b'import marimo as mo\napp = mo.App()\nraise AssertionError("must never run")\n'
+        notebook = parse_linked_source(source, 'linked.py', 'text/x-python')
+        self.assertEqual(notebook, {'file': 'linked.py', 'status': 'Parsed successfully', 'detail': '', 'marimo_line': 2})
+        plain = parse_linked_source(b'print(42)', 'plain.py', 'text/x-python')
+        self.assertEqual(plain['marimo_line'], 0)
+        legacy = {'file': 'legacy.py', 'status': 'Parsed successfully', 'detail': ''}
+        rows = [{'student': 'student_12', 'linked_python_syntax': [
+            {**notebook, 'source': 'must not persist'}, plain, legacy,
+        ]}]
+        payload = make_linked_syntax_report('archive', rows)
+        self.assertNotIn(b'must not persist', payload)
+        self.assertEqual(read_linked_syntax_report(payload, 'archive', ['student_12']),
+                         {'student_12': [notebook, plain, legacy]})
+        for invalid in (-1, True, '2'):
+            report = json.loads(payload)
+            report['students'][0]['files'][0]['marimo_line'] = invalid
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, 'invalid marimo line'):
+                read_linked_syntax_report(json.dumps(report), 'archive', ['student_12'])
 
     def test_rejects_untrusted_origins_and_redirects(self):
         for address in ('http://canvas.cornell.edu', 'https://canvas.cornell.edu.other.example',

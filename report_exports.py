@@ -24,14 +24,15 @@ LEGEND = [
     ('partial', 'Check: partial evidence', 'Some evidence was found; inspect the missing answer types and every criterion.'),
     ('candidate', 'Review: evidence found', 'Candidate answers were found. Confirm they address every criterion.'),
     ('not_applicable', 'Not applicable (reviewed)', 'A grader marked this part not applicable.'),
+    ('source_unavailable', 'Source unavailable — review needed', 'AutoGrader could not inspect the source needed for this check.'),
     ('unassessed', 'Not assessed — review needed', 'This assignment part has no assessment record in the report.'),
 ]
 LABELS = {key: label for key, label, _ in LEGEND}
 CSV_PART_SYMBOLS = {
     'complete': '✅', 'incomplete': '❌', 'not_applicable': '➖',
-    'missing': '❌', 'partial': '❌', 'candidate': '✅', 'unassessed': '❌',
+    'missing': '❌', 'partial': '❌', 'candidate': '✅', 'unassessed': '❌', 'source_unavailable': '?',
 }
-CSV_PART_KEY = 'CSV part key: ✅ evidence found · ❌ missing or partial evidence · ➖ not applicable. Recorded grader decisions override automatic checks.'
+CSV_PART_KEY = 'CSV part key: ✅ evidence found · ❌ missing or partial evidence · ? source unavailable · ➖ not applicable. Recorded grader decisions override automatic checks.'
 
 
 def part_summary(part):
@@ -40,6 +41,7 @@ def part_summary(part):
     review = part.get('review', 'Needs review')
     key = {'Complete': 'complete', 'Incomplete': 'incomplete', 'Not applicable': 'not_applicable'}.get(review)
     if key is None and part.get('assessment_missing'):key='unassessed'
+    if key is None and part.get('source_unavailable'):key='source_unavailable'
     if key is None:
         key = 'missing' if not evidence else 'partial' if missing else 'candidate'
     actions = {
@@ -50,6 +52,7 @@ def part_summary(part):
         'partial': 'Look for the missing answer types: ' + ', '.join(missing) + '. Check every criterion.',
         'candidate': 'Confirm that the candidate code or writing answers every criterion; then record a completion decision.',
         'unassessed': 'Review this assignment part in the original submission; no assessment record was supplied.',
+        'source_unavailable': 'Open the submitted notebook to check whether it uses marimo.',
     }
     locations = list(dict.fromkeys(
         f'{e.get("file", "(file unknown)")} — {e.get("location", "line")} {e.get("line", "?")}'
@@ -58,10 +61,11 @@ def part_summary(part):
     return {
         'id': part.get('id', ''), 'title': part.get('title', 'Untitled part'),
         'status': LABELS[key], 'category': key, 'review_decision': review,
-        'automatic_evidence': 'Not assessed' if key=='unassessed' else 'No evidence found' if not evidence else 'Partial evidence' if missing else 'Evidence found',
+        'automatic_evidence': ('Source unavailable' if key=='source_unavailable' else 'Not assessed' if key=='unassessed'
+                               else 'No evidence found' if not evidence else 'Partial evidence' if missing else 'Evidence found'),
         'missing_evidence_types': missing, 'evidence_locations': locations,
-        'needs_review': key in ('missing', 'partial', 'candidate','unassessed'),
-        'needs_attention': key in ('incomplete', 'missing', 'partial', 'candidate','unassessed'),
+        'needs_review': key in ('missing', 'partial', 'candidate','unassessed','source_unavailable'),
+        'needs_attention': key in ('incomplete', 'missing', 'partial', 'candidate','unassessed','source_unavailable'),
         'next_step': actions[key], 'reviewer_note': part.get('review_note', ''),
     }
 
@@ -78,14 +82,14 @@ def summarize_parts(row):
     status = ('Incomplete (reviewed)' if counts['incomplete'] else
               'Needs review' if any(p['needs_review'] for p in parts) or not parts else
               'Complete (reviewed)' if counts['complete'] else 'Not applicable (reviewed)')
-    priority = {key: i for i, key in enumerate(('incomplete', 'unassessed', 'missing', 'partial', 'candidate', 'complete', 'not_applicable'))}
+    priority = {key: i for i, key in enumerate(('incomplete', 'source_unavailable', 'unassessed', 'missing', 'partial', 'candidate', 'complete', 'not_applicable'))}
     attention = sorted((p for p in parts if p['needs_attention']), key=lambda p: priority[p['category']])
     return {
         'status': status, 'total_parts': len(parts), 'counts': counts,
         'reviewed_complete': [p['title'] for p in parts if p['category'] == 'complete'],
         'reviewed_incomplete': [p['title'] for p in parts if p['category'] == 'incomplete'],
         'awaiting_review': [p['title'] for p in parts if p['needs_review']],
-        'check_first': [p['title'] for p in attention if p['category'] in ('incomplete', 'missing', 'partial','unassessed')],
+        'check_first': [p['title'] for p in attention if p['category'] in ('incomplete', 'missing', 'partial','unassessed','source_unavailable')],
         'attention': [{'part_id': p['id'], 'part': p['title'], 'status': p['status'], 'next_step': p['next_step']} for p in attention],
         'parts': parts,
     }
@@ -240,7 +244,7 @@ a{color:#244cba;text-underline-offset:3px}p,li{line-height:1.6}button,a,input,se
 .hero p{max-width:1000px;margin:8px 0}.actions{display:flex;gap:10px;flex-wrap:wrap;margin-top:18px}button,.button{display:inline-flex;align-items:center;justify-content:center;gap:7px;font:inherit;font-weight:650;padding:10px 15px;border:1px solid #cad5e5;border-radius:8px;background:white;color:#223650;cursor:pointer;text-decoration:none}button:hover,.button:hover{background:#eff4ff;border-color:#99b0dc}.primary{background:#3155bf;color:white;border-color:#3155bf}.primary:hover{background:#2547a8;color:white}
 .table-meta button{padding:3px 8px;font-size:.78rem}.meta-toggle{padding:12px 16px;font-size:.84rem}
 .muted{color:#596b83}.meta{font-size:.8rem;overflow-wrap:anywhere}.small{font-size:.8rem}.cards{display:grid;grid-template-columns:repeat(6,minmax(120px,1fr));gap:12px;margin:20px 0}.card{background:white;border:1px solid #dce4f0;border-radius:12px;padding:17px;box-shadow:0 2px 8px #17243a03;font-size:.8rem;color:#596b83}.card strong{display:block;font-size:1.9rem;line-height:1.2;color:#17243a;margin-bottom:6px}.card.success{border-top:3px solid #2a8972}.card.warning{border-top:3px solid #c38c2b}
-.legend-row{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin:12px 0}.badge{display:inline-block;padding:5px 8px;border-radius:6px;font-size:.76rem;font-weight:650;line-height:1.35;border:1px solid transparent;text-decoration:none;white-space:normal}.complete,.run-pass{background:#e4f5ed;color:#176346;border-color:#c5e5d5}.incomplete,.run-error{background:#fdebec;color:#9a2938;border-color:#f3d0d6}.missing,.partial,.unassessed,.run-unknown{background:#fff4db;color:#815b11;border-color:#edd9a9}.candidate,.run-adapted{background:#eaf0ff;color:#2d4d9c;border-color:#d0ddfb}.not_applicable,.run-not_run{background:#f0f3f7;color:#596579;border-color:#dce3ed}.badge:hover{filter:brightness(.98)}
+.legend-row{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin:12px 0}.badge{display:inline-block;padding:5px 8px;border-radius:6px;font-size:.76rem;font-weight:650;line-height:1.35;border:1px solid transparent;text-decoration:none;white-space:normal}.complete,.run-pass{background:#e4f5ed;color:#176346;border-color:#c5e5d5}.incomplete,.run-error{background:#fdebec;color:#9a2938;border-color:#f3d0d6}.missing,.partial,.unassessed,.source_unavailable,.run-unknown{background:#fff4db;color:#815b11;border-color:#edd9a9}.candidate,.run-adapted{background:#eaf0ff;color:#2d4d9c;border-color:#d0ddfb}.not_applicable,.run-not_run{background:#f0f3f7;color:#596579;border-color:#dce3ed}.badge:hover{filter:brightness(.98)}
 .filters{display:grid;grid-template-columns:minmax(220px,1.5fr) repeat(3,minmax(150px,1fr));gap:12px;margin:18px 0 10px}label{font-weight:650;font-size:.8rem;display:flex;flex-direction:column;gap:7px}input,select{font:inherit;font-size:.9rem;width:100%;padding:10px 11px;border:1px solid #c8d3e2;border-radius:7px;background:white;color:#17243a;min-width:0}.table-meta{display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap;font-size:.82rem;color:#596b83;margin:12px 0}.scroll{overflow:auto;border:1px solid #dce4f0;border-radius:9px}.matrix-scroll{max-height:72vh}.matrix{min-width:750px}.matrix th{position:sticky;top:0;z-index:2}.matrix th:first-child{left:0;z-index:4}.matrix td:first-child{position:sticky;left:0;z-index:1;background:white;box-shadow:2px 0 4px #17243a05}.matrix th:first-child,.matrix td:first-child{min-width:180px;max-width:235px}.matrix td.run-cell{min-width:165px;max-width:210px}.matrix td.review-cell{min-width:135px;max-width:165px}.matrix .part-cell{min-width:112px;max-width:155px;text-align:center}.part-col{text-align:center;min-width:112px;max-width:155px}.part-number{display:block;font-size:.66rem;font-weight:750;text-transform:uppercase;letter-spacing:.08em;color:#6a7d97;margin-bottom:5px}.student-name{font-weight:700;display:block;overflow-wrap:anywhere}.student-sub{display:block;font-size:.74rem;font-weight:450;color:#66788f;margin-top:5px}.row-attention{box-shadow:inset 3px 0 #d2a64f}.matrix tbody tr:hover td{background:#f8faff}
 table{border-collapse:separate;border-spacing:0;width:100%;font-size:.85rem}th,td{text-align:left;vertical-align:top;padding:13px 11px;border-bottom:1px solid #e7ecf4}th{background:#f2f5fb;font-weight:650}tr:last-child td{border-bottom:0}caption{text-align:left;padding:10px;color:#596b83;font-size:.8rem}.matrix .badge{display:block}.panel{padding:18px}.empty{padding:30px;text-align:center;color:#66788f}.student{scroll-margin-top:18px}.student-head{display:flex;gap:15px;align-items:flex-start;justify-content:space-between;flex-wrap:wrap}.student-head h3{margin-bottom:6px}.student-subtitle{font-size:.83rem;color:#596b83;margin:0}.run-summary{padding:15px 17px;border-radius:9px;background:#f6f8fc;border:1px solid #e3eaf4;margin:16px 0}.run-summary p{margin:6px 0}.part{border-top:1px solid #e3eaf4;padding:13px 0}summary{cursor:pointer;font-weight:650;line-height:1.6}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f4f7fc;border:1px solid #e5ebf4;border-radius:7px;padding:13px;font-size:.8rem;line-height:1.55;max-height:420px;overflow:auto}blockquote{border-left:3px solid #9fb2d9;padding-left:12px;margin-left:0;white-space:pre-wrap}.review-queue{border-left:3px solid #d2a64f;padding:4px 0 4px 16px;margin:18px 0}.back{font-size:.8rem}.report-footer{margin:25px 0;font-size:.8rem;color:#66788f}
 [hidden]{display:none!important}@media(max-width:1000px){main{padding:16px}.cards{grid-template-columns:repeat(3,1fr)}.filters{grid-template-columns:repeat(2,1fr)}.hero{padding:22px}.student,.note{padding:18px}}@media(max-width:540px){main{padding:10px}.cards{grid-template-columns:repeat(2,1fr);gap:8px}.filters{grid-template-columns:1fr}.hero{padding:18px}.hero-top{align-items:flex-start}.card{padding:13px}.matrix th:first-child,.matrix td:first-child{min-width:145px;max-width:175px}.actions button{flex:1}.panel{padding:12px}}
@@ -316,7 +320,8 @@ def html_report(report):
         return f'<span class="badge {style}" title="{h(run["answer"]+": "+run["reason"])}">{h(text)}</span>'
     def matrix_badge(part,target):
         text={'complete':'✓ Complete','incomplete':'× Incomplete','missing':'! No evidence found','partial':'! Partial evidence',
-              'candidate':'? Review evidence','not_applicable':'— N/A','unassessed':'? Not assessed'}[part['category']]
+              'candidate':'? Review evidence','not_applicable':'— N/A','unassessed':'? Not assessed',
+              'source_unavailable':'? Source unavailable'}[part['category']]
         return f'<a class="badge {part["category"]}" href="#{target}" title="{h(part["status"]+": "+part["next_step"])}">{h(text)}</a>'
     title = report.get('assignment', {}).get('title', 'Assignment')
     rows = report['students']

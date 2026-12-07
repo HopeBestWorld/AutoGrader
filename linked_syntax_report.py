@@ -9,11 +9,21 @@ STATUSES = {'Parsed successfully', 'Syntax error', 'Unavailable'}
 MAX_FILES = 10000
 
 
+def _syntax_record(result):
+    record = {key: result[key] for key in ('file', 'status', 'detail')}
+    if 'marimo_line' in result:
+        line = result['marimo_line']
+        if record['status'] != 'Parsed successfully' or type(line) is not int or line < 0:
+            raise ValueError('Linked Python syntax results have an invalid marimo line number.')
+        record['marimo_line'] = line
+    return record
+
+
 def make_linked_syntax_report(archive_sha256, rows):
     students = [
         {
             'student': row['student'],
-            'files': [{key: result[key] for key in ('file', 'status', 'detail')} for result in row['linked_python_syntax']],
+            'files': [_syntax_record(result) for result in row['linked_python_syntax']],
         }
         for row in rows if row.get('linked_python_syntax')
     ]
@@ -58,6 +68,6 @@ def read_linked_syntax_report(data, archive_sha256, student_ids):
                 or not isinstance(detail, str) or len(detail) > 4096
             ):
                 raise ValueError('Linked Python syntax results have an invalid file record.')
-            sanitized.append({'file': filename, 'status': status, 'detail': detail})
+            sanitized.append(_syntax_record(result))
         linked_results[student] = sanitized
     return linked_results
